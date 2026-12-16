@@ -1,0 +1,167 @@
+"""SQLite-backed persistence layer for calls and segments."""
+
+from __future__ import annotations
+
+import uuid
+from pathlib import Path
+
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from database.models import Base, Call, Segment, _utcnow
+from utils.config import Settings
+
+
+def init_db(settings: Settings):
+    settings.db_path.parent.mkdir(parents=True, exist_ok=True)
+    engine = create_engine(f"sqlite:///{settings.db_path}", echo=False)
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+    return engine, SessionLocal
+
+
+def new_call_id() -> str:
+    return str(uuid.uuid4())
+
+
+def save_call(settings: Settings, state: dict, session: Session | None = None) -> str:
+    engine, SessionLocal = init_db(settings)
+    cid = state.get("call_id") or new_call_id()
+    own = session is None
+    sess = session or SessionLocal()
+    try:
+        call = Call(
+            id=cid,
+            created_at=_utcnow(),
+            updated_at=_utcnow(),
+            audio_filename=Path(state.get("audio_path", "")).name if state.get("audio_path") else None,
+            duration_seconds=float(state.get("duration_seconds", 0.0) or 0.0),
+            language=state.get("language", "en"),
+            status=state.get("status", "processed"),
+            transcript=state.get("transcript", ""),
+            intent=state.get("intent", "general_inquiry"),
+            intent_confidence=float(state.get("intent_confidence", 0.0) or 0.0),
+            sentiment=state.get("sentiment", "neutral"),
+            sentiment_confidence=float(state.get("sentiment_confidence", 0.0) or 0.0),
+            sentiment_score=float(state.get("sentiment_score", 0.0) or 0.0),
+            quality_score=float(state.get("quality_score", 0.0) or 0.0),
+            escalate=bool(state.get("escalate", False)),
+            escalation_priority=state.get("escalation_priority", "low"),
+            escalation_reason=state.get("escalation_reason", ""),
+            escalation_queue=state.get("escalation_queue", "standard"),
+            summary=state.get("summary", ""),
+            key_points=state.get("key_points", []) or [],
+            resolution=state.get("resolution", ""),
+            guard_severity=state.get("guard_severity", "none"),
+            guard_threat=bool(state.get("guard_threat", False)),
+            guard_blocked=bool(state.get("guard_blocked", False)),
+            classification_label=state.get("classification_label", "safe"),
+            chain_used=state.get("chain_used", []) or [],
+            chain_attempts=state.get("chain_attempts", []) or [],
+            llm_error=state.get("llm_error", ""),
+            redacted_text=state.get("redacted_text", ""),
+            notes=state.get("notes", []) or [],
+            segments=[],
+        )
+        for i, seg in enumerate(state.get("segments", []) or []):
+            call.segments.append(
+                Segment(
+                    idx=i,
+                    start_sec=float(seg.get("start", 0.0)),
+                    end_sec=float(seg.get("end", 0.0)),
+                    text=seg.get("text", ""),
+                )
+            )
+        sess.add(call)
+        sess.commit()
+        return cid
+    finally:
+        if own:
+            sess.close()
+
+
+def list_calls(settings: Settings, limit: int = 50, offset: int = 0) -> list[dict]:
+    _, SessionLocal = init_db(settings)
+    with SessionLocal() as sess:
+        rows = (
+            sess.execute(select(Call).order_by(Call.created_at.desc()).limit(limit).offset(offset))
+            .scalars()
+            .all()
+        )
+        return [call_to_dict(r) for r in rows]
+
+
+def get_call(settings: Settings, call_id: str) -> dict | None:
+    _, SessionLocal = init_db(settings)
+    with SessionLocal() as sess:
+        row = sess.get(Call, call_id)
+        return call_to_dict(row) if row else None
+
+
+def call_to_dict(call: Call) -> dict:
+    return {
+        "id": call.id,
+        "created_at": call.created_at.isoformat() if call.created_at else None,
+        "updated_at": call.updated_at.isoformat() if call.updated_at else None,
+        "audio_filename": call.audio_filename,
+        "duration_seconds": call.duration_seconds,
+        "language": call.language,
+        "status": call.status,
+        "transcript": call.transcript,
+        "intent": call.intent,
+        "intent_confidence": call.intent_confidence,
+        "sentiment": call.sentiment,
+        "sentiment_confidence": call.sentiment_confidence,
+        "sentiment_score": call.sentiment_score,
+        "quality_score": call.quality_score,
+        "escalate": call.escalate,
+        "escalation_priority": call.escalation_priority,
+        "escalation_reason": call.escalation_reason,
+        "escalation_queue": call.escalation_queue,
+        "summary": call.summary,
+        "key_points": call.key_points or [],
+        "resolution": call.resolution,
+        "guard_severity": call.guard_severity,
+        "guard_threat": call.guard_threat,
+        "guard_blocked": call.guard_blocked,
+        "classification_label": call.classification_label,
+        "chain_used": call.chain_used or [],
+        "chain_attempts": call.chain_attempts or [],
+        "llm_error": call.llm_error,
+        "redacted_text": call.redacted_text,
+        "notes": call.notes or [],
+        "report_path": call.report_path,
+        "segments": [
+            {"idx": s.idx, "start": s.start_sec, "end": s.end_sec, "text": s.text}
+            for s in (call.segments or [])
+        ],
+    }
+
+
+def aggregate_stats(settings: Settings) -> dict:
+    _, SessionLocal = init_db(settings)
+    with SessionLocal() as sess:
+        rows = sess.execute(select(Call)).scalars().all()
+        total = len(rows)
+        if total == 0:
+            return {
+                "total_calls": 0,
+                "avg_quality": 0.0,
+                "avg_sentiment": 0.0,
+                "escalations": 0,
+                "blocked": 0,
+                "high_risk": 0,
+            }
+        avg_quality = sum(r.quality_score for r in rows) / total
+        avg_sentiment = sum(r.sentiment_score for r in rows) / total
+        escalations = sum(1 for r in rows if r.escalate)
+        blocked = sum(1 for r in rows if r.guard_blocked)
+        high_risk = sum(1 for r in rows if r.escalation_priority in {"high", "critical"})
+        return {
+            "total_calls": total,
+            "avg_quality": round(avg_quality, 2),
+            "avg_sentiment": round(avg_sentiment, 3),
+            "escalations": escalations,
+            "blocked": blocked,
+            "high_risk": high_risk,
+        }
