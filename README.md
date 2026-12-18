@@ -19,18 +19,204 @@ Production-grade AI-powered call center QA triage pipeline. Upload a call record
 - **🌐 Gradio UI** — CAPTCHA gate, Analyze / Transcription / Quality / Transcript / History / Escalation / Reports tabs.
 - **✋ Human-in-the-loop** — CAPTCHA gate + escalation queue for supervisor review.
 
-## Architecture (high level)
+## Architecture
 
-```
-audio → intake (validate + guard + classify)
-      → transcribe (faster-whisper)
-      → intent ─┐
-      → sentiment ─┼─► quality ─► summarize ─► escalate ─► persist
-      → quality  ─┘              (SQLite)     (report)
+### System overview
+
+The Gradio app is the only entry point. It hands each recording to a LangGraph
+pipeline, and the pipeline calls four services: faster-whisper (speech to text),
+a multi-provider LLM chain, SQLite (persistence) and reportlab (PDF reports).
+
+```mermaid
+flowchart LR
+    User(["Supervisor / QA analyst"]) --> UI
+
+    subgraph APP["Call Center Intelligence System"]
+        direction LR
+        UI["Gradio UI<br/>CAPTCHA gate + 7 tabs"] --> WF["LangGraph workflow<br/>src/workflow.py"]
+        WF --> SEC["Security gate<br/>PII redaction + injection scan"]
+        WF --> AGENTS["Triage agents<br/>intent, sentiment, quality,<br/>summary, escalation"]
+        AGENTS --> CHAIN["LLM chain<br/>src/services/llm.py"]
+        WF --> DB[("SQLite<br/>calls + segments")]
+        UI --> REP["PDF reports<br/>reportlab"]
+        DB --> REP
+    end
+
+    WF --> WHISPER["faster-whisper<br/>local speech to text"]
+    CHAIN --> GROQ["Groq<br/>llama-3.3-70b-versatile"]
+    CHAIN -.-> GEMINI["Google Gemini<br/>gemini-2.0-flash"]
+    CHAIN -.-> OPENAI["OpenAI<br/>gpt-4o-mini"]
 ```
 
-Orchestrated with **LangGraph** (`src/workflow.py`) with conditional routes for
-blocked / failed / processed outcomes.
+Solid arrows are always used. Dotted arrows are fallbacks that are only tried when the provider before them fails.
+
+### Pipeline (LangGraph)
+
+The graph has one entry point and three ways out: processed, blocked or failed.
+The five agents run one after another, in this order. Each one reads the
+transcript, and the escalation agent also reads the quality and sentiment scores.
+
+```mermaid
+flowchart TD
+    START(["audio file"]) --> INTAKE["intake<br/>validate audio + guard + classify"]
+    INTAKE -->|"high severity or invalid audio"| PB["persist_blocked"]
+    INTAKE -->|"ok"| TR["transcribe<br/>faster-whisper + re-check the transcript"]
+    TR -->|"high severity in transcript"| PB
+    TR -->|"transcription error"| FAIL["failed<br/>persist failed call"]
+    TR -->|"ok"| INT["intent"]
+    INT --> SEN["sentiment"]
+    SEN --> QUA["quality"]
+    QUA --> SUM["summarize"]
+    SUM --> ESC["escalate"]
+    ESC --> PER["persist<br/>status = processed"]
+    PER --> DONE(["END"])
+    PB --> DONE
+    FAIL --> DONE
+```
+
+| Step | What it does | Output |
+|---|---|---|
+| `intake` | Checks the file type, size and duration, then runs the security gate on the file name | blocked, or go on |
+| `transcribe` | faster-whisper (beam 5, VAD filter), then the guard runs again on the real transcript | text, timed segments, language |
+| `intent` | Classifies why the customer called | intent, sub-category, confidence |
+| `sentiment` | Scores the customer's mood | positive, neutral or negative, plus a score |
+| `quality` | Scores the agent's handling out of 100 (greeting, problem, empathy, closure) | score and a list of issues |
+| `summarize` | Writes the summary | summary, key points, resolution |
+| `escalate` | Decides whether a supervisor must review | escalate flag, priority, queue |
+| `persist` | Saves the call and its segments | SQLite row |
+
+If an LLM step fails, the pipeline does not stop. That step falls back to a neutral default and the error is stored with the call, so the later steps and the saved record still complete.
+
+### Multi-provider LLM fallback
+
+Every agent calls the same chain. For each provider it tries the main model,
+then the fallback model, and only then moves to the next provider. Each failed
+attempt is recorded in `chain_attempts`, and the provider that answered is
+recorded in `chain_used`.
+
+```mermaid
+flowchart TD
+    REQ(["agent prompt"]) --> G1["Groq<br/>main model"]
+    G1 -->|"error or no key"| G2["Groq<br/>fallback model"]
+    G2 -->|"error"| M1["Gemini<br/>main model"]
+    M1 -->|"error or no key"| M2["Gemini<br/>fallback model"]
+    M2 -->|"error"| O1["OpenAI<br/>main model"]
+    O1 -->|"error or no key"| O2["OpenAI<br/>fallback model"]
+    O2 -->|"error"| ERR["RuntimeError<br/>all providers failed"]
+    G1 -->|"ok"| OUT(["JSON answer + provider + model"])
+    G2 -->|"ok"| OUT
+    M1 -->|"ok"| OUT
+    M2 -->|"ok"| OUT
+    O1 -->|"ok"| OUT
+    O2 -->|"ok"| OUT
+```
+
+The order comes from `PRIMARY_PROVIDER` and `LLM_CHAIN` in `.env`. At least one provider key is required.
+
+### Security and privacy gate
+
+The gate is a set of fixed rules and not a model, so it can be tested on its own
+and costs nothing to run. It runs before any LLM call, and a high-severity hit
+means no LLM is called for that call at all.
+
+```mermaid
+flowchart TD
+    IN(["file name, then transcript"]) --> RULES["Rules scan<br/>src/security/guard.py"]
+    RULES --> INJ{"Prompt injection or<br/>adversarial pattern?"}
+    INJ -->|"yes, high severity"| BLOCK["BLOCKED<br/>no LLM call, saved as blocked"]
+    INJ -->|"no"| PII{"PII found?"}
+    PII -->|"yes"| RED["Redact: credit card, SSN, email,<br/>phone, IPv4, API key"]
+    PII -->|"no"| SAFE["safe"]
+    RED --> LBL["label = pii"]
+    SAFE --> OK(["continue to the agents"])
+    LBL --> OK
+```
+
+### Data model
+
+```mermaid
+erDiagram
+    CALLS ||--o{ SEGMENTS : "has"
+    CALLS {
+        string id PK "36-char call id"
+        datetime created_at
+        string audio_filename
+        float duration_seconds
+        string language
+        string status "processed, blocked or failed"
+        text transcript
+        string intent
+        string sentiment
+        float sentiment_score
+        float quality_score
+        bool escalate
+        string escalation_priority
+        string escalation_queue
+        text summary
+        json key_points
+        string guard_severity
+        bool guard_blocked
+        string classification_label
+        json chain_used
+        json chain_attempts
+        string report_path
+    }
+    SEGMENTS {
+        int id PK
+        string call_id FK
+        int idx "position in the call"
+        float start_sec
+        float end_sec
+        text text
+    }
+```
+
+The table above shows the main columns. The full list is in `src/database/models.py`.
+
+### How one call flows through the app
+
+```mermaid
+sequenceDiagram
+    actor U as Analyst
+    participant UI as Gradio UI
+    participant CAP as CAPTCHA
+    participant WF as LangGraph
+    participant W as faster-whisper
+    participant L as LLM chain
+    participant DB as SQLite
+    participant R as PDF report
+
+    U->>UI: open the app
+    UI->>CAP: issue challenge
+    U->>UI: solve CAPTCHA, upload a recording
+    UI->>WF: run_pipeline(audio_path)
+    WF->>WF: validate audio + security gate
+    WF->>W: transcribe
+    W-->>WF: text + timed segments
+    WF->>WF: guard the transcript again
+    loop intent, sentiment, quality, summary, escalation
+        WF->>L: prompt
+        L-->>WF: JSON result (provider and model recorded)
+    end
+    WF->>DB: save call and segments
+    WF-->>UI: result
+    UI-->>U: scores, summary, escalation flag
+    U->>UI: ask for a report
+    UI->>R: generate_report(call)
+    R-->>U: PDF
+```
+
+### The seven tabs
+
+| Tab | What it shows |
+|---|---|
+| Analyze | Upload a recording and see intent, sentiment, quality, summary and escalation |
+| Transcription | The transcript with its timed segments |
+| Quality | The score breakdown and the issues found |
+| Transcript | Play back and read a past call |
+| History | Recent calls and overall statistics |
+| Escalation | The queue of calls a supervisor should review |
+| Reports | Single-call and batch PDF reports |
 
 ## Tech stack
 
