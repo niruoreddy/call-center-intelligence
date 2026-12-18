@@ -8,6 +8,10 @@ Production-grade AI-powered call center QA triage pipeline. Upload a call record
 
 ▶️ **[Watch the 2-minute project walkthrough](docs/video/call-center-intelligence.mp4)** — the problem, the LangGraph agent pipeline, the multi-provider LLM chain, the security guard, the UI and reports, and testing. Subtitles: [`call-center-intelligence.srt`](docs/video/call-center-intelligence.srt).
 
+## Presentation slides
+
+📑 **[View the 14-slide deck (PDF)](docs/slides/call-center-intelligence.pdf)** · [Editable PowerPoint](docs/slides/call-center-intelligence.pptx) — the problem, the architecture, the pipeline, the LLM fallback chain, security, data and reports, the app, the tech stack, testing, and limits.
+
 ## Features
 
 - **🎙️ Intake & security gate** — audio validation (format, size, duration) + PII redaction and adversarial/prompt-injection detection. High-severity input is refused before any LLM call.
