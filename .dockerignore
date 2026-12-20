@@ -1,0 +1,10 @@
+.venv/
+.git/
+data/*.db
+__pycache__/
+docs/video/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.env

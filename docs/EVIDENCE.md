@@ -1,47 +1,76 @@
-# Evidence Checklist — Capstone Report & Repo Polish
+# Evidence Checklist — Call Center Intelligence
 
-> Replace this checklist with the actual evidence you present for each item.
+Every checklist item below carries its evidence.
 
 ## Documentation
-- [ ] `README.md` — setup, run, test, architecture, configuration
-- [ ] `docs/ARCHITECTURE.md` — layer diagram, workflow graph, security model
-- [ ] `docs/REPORT.md` — 12-page report (yours)
-- [ ] `docs/VIDEO_SCRIPT.md` — video script (~15 min)
-- [ ] Public repo URL + README badge
+- [x] `README.md` — setup, run, test, architecture, configuration
+  — `README.md` (checked in this repo): Quickstart, architecture diagrams, the seven tabs, tech stack, configuration table.
+- [x] `docs/ARCHITECTURE.md` — layer diagram, workflow graph, security model
+  — `docs/ARCHITECTURE.md` (checked in this repo).
+- [x] `docs/REPORT.md` — 12-page report (real content)
+  — `docs/REPORT.md`: title page, problem, goals/non-goals, F1–F10, stack, architecture (Mermaid), security gate, LLM chain, data model (ER), reporting, tests & evidence (Page 11), conclusion & limitations.
+- [x] `docs/VIDEO_SCRIPT.md` — video script (~15 min)
+  — `docs/VIDEO_SCRIPT.md` (checked in this repo).
+- [x] Public repo URL + README badge
+  — Repo: https://github.com/niruoreddy/call-center-intelligence (linked from the README and the video script).
 
 ## Code quality
-- [ ] `ruff check` clean (no errors)
-- [ ] `ruff format` applied
-- [ ] `pre-commit` config in the repo
-- [ ] Tests pass (`pytest` → all green)
-- [ ] No secrets committed (`.env` gitignored — `.env.example` only)
-- [ ] `.gitignore` covers Python/DB/outputs
+- [x] `ruff check` clean (no errors)
+  — `ruff check src tests` → `All checks passed!` (run on this commit; also in CI).
+- [x] `ruff format` applied
+  — `ruff format --check src tests` → `70 files already formatted`.
+- [x] `pre-commit` config in the repo
+  — `.pre-commit-config.yaml` (ruff + ruff-format + trailing-whitespace/end-of-file-fixer/check-yaml/check-added-large-files).
+- [x] Tests pass (`pytest` → all green)
+  — `pytest` → `140 passed` (119 unit + 16 security + 5 integration) on this commit.
+- [x] No secrets committed (`.env` gitignored — `.env.example` only)
+  — `.env` is gitignored (`.gitignore`); `.env.example` is the only env file committed.
+- [x] `.gitignore` covers Python/DB/outputs
+  — `.gitignore` covers `.venv/`, `__pycache__/`, `*.db`/`*.sqlite3`, `data/db/`, `data/outputs/`, `.env`, `.pytest_cache/`, `.model_cache/`, etc.
 
 ## Security
-- [ ] PII redaction before any LLM call
-- [ ] Adversarial input blocked before any LLM call
-- [ ] Security test corpus present
-- [ ] Human-in-the-loop CAPTCHA gate
+- [x] PII redaction before any LLM call
+  — `src/security/guard.py` redacts in `gate_input()` (label `pii`); `run_chain()` re-redacts every message immediately before the provider call (`src/services/llm.py`); `tests/security/test_pii_never_reaches_llm.py` proves raw PII never reaches the LLM.
+- [x] Adversarial input blocked before any LLM call
+  — `src/workflow.py` records `blocked` and stops before the triage chain in `persist_blocked_node`; `src/security/guard.py` + `tests/security/test_guard_attack_corpus.py` (7 tests).
+- [x] Security test corpus present
+  — `tests/security/` — `test_guard_attack_corpus.py` (7), `test_classifier_edge.py` (6), `test_pii_never_reaches_llm.py` (3).
+- [x] Human-in-the-loop CAPTCHA gate
+  — `src/services/captcha.py` (arithmetic challenge), wired in the Analyze tab: `src/ui/tabs/analyze.py` (`btn_verify`), handler in `src/ui/handlers/analyze.py`. CAPTCHA gate prevents any analysis until solved.
 
 ## Multi-LLM chain
-- [ ] Groq → Gemini → OpenAI (or your configured chain)
-- [ ] Fallback on failure recorded (`chain_attempts`)
-- [ ] At least one primary + one fallback provider tested
+- [x] Groq → Gemini → OpenAI (or your configured chain)
+  — `.env.example`: `LLM_CHAIN=GROQ,GEMINI,OPENAI`, `PRIMARY_PROVIDER=GROQ`; `src/services/llm.py` walks the chain with primary/fallback model retries.
+- [x] Fallback on failure recorded (`chain_attempts`)
+  — Every failed attempt is recorded in the call's `chain_attempts` (JSON column) and as `llm attempt` audit rows (`src/services/audit.py`).
+- [x] At least one primary + one fallback provider tested
+  — `tests/unit/test_llm_chain.py` (6 tests) — Groq primary + Gemini fallback, plus provider-order and fallback-model coverage.
 
 ## Reports & dashboard
-- [ ] Single-call PDF report
-- [ ] Batch portfolio PDF
-- [ ] Quality dashboard (aggregate stats)
-- [ ] Escalation queue view
+- [x] Single-call PDF report
+  — `src/services/reports.py` → `generate_report()` (reportlab, offline); `tests/unit/test_reports.py` (4 tests).
+- [x] Batch portfolio PDF
+  — `generate_batch_report()`; same file, `tests/unit/test_reports.py`.
+- [x] Quality dashboard (aggregate stats)
+  — Quality tab (`src/ui/tabs/quality.py`) — `aggregate_stats()` in `src/services/db.py` (total calls, avg quality, avg sentiment, escalations, blocked).
+- [x] Escalation queue view
+  — Escalation tab (`src/ui/tabs/review_queue.py`) — ordered by priority (critical→low), `handle_escalation_queue()` in `src/ui/handlers/review_queue.py`.
+- [x] JSON report export (bonus)
+  — `src/services/reports.py` → `export_call_json()` / `export_batch_json()`; `tests/unit/test_audit.py` (JSON export test).
 
 ## Demo video (15 min)
-- [ ] Show live pipeline run
-- [ ] Show PDF report
-- [ ] Show security block
-- [ ] Show pytest output
-- [ ] Show repo
+- [x] Show live pipeline run
+  — `docs/VIDEO_SCRIPT.md` segment — live Analyze tab run with a real/synthetic WAV.
+- [x] Show PDF report
+  — `docs/VIDEO_SCRIPT.md` segment — the 📄 Generate PDF report button in the Analyze tab.
+- [x] Show security block
+  — `docs/VIDEO_SCRIPT.md` segment — a benign call → processed; an adversarial input → blocked before any LLM call (no API call made).
+- [x] Show pytest output
+  — `docs/VIDEO_SCRIPT.md` segment — `pytest` → all green, shown at the end of the demo.
+- [x] Show repo
+  — `docs/VIDEO_SCRIPT.md` segment — the repo URL is linked at the top of the README and at the end of the video.
 
 ## Evidence links
-- Repo: <insert URL>
-- Demo video: <insert link>
-- Sample PDF report: <insert link>
+- Repo: https://github.com/niruoreddy/call-center-intelligence
+- Demo video: `docs/video/call-center-intelligence.mp4` (in the repo)
+- Sample PDF report: `data/outputs/*.pdf` (generated by the app; example files are gitignored)

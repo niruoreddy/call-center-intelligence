@@ -1,7 +1,7 @@
 # 15-Minute Video Script — Call Center Intelligence System
 
 **Runtime:** ~15 min · **Recording:** screen + voiceover — **no sharing of keys or
-[Insert QR code to repo] (off-camera)**.
+the repo URL (off-camera)**.
 
 ## Suggested 5-segment arc
 

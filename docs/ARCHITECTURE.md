@@ -74,7 +74,7 @@ persist_blocked → transcribe
 - **Adversarial scanner** — patterns match prompt-injection language, smuggled
   `system:` markers, XSS/HTML injection, and "ignore prior instructions" phrasing.
 - **Human-in-the-loop** — a CAPTCHA gate requires a human to verify before analysis.
-- **Never returns adversarial text** — blocked input is replaced with a placeholder.
+- **Never returns adversarial text** — blocked input is never returned to the UI.
 
 ## Test strategy
 - `tests/unit/` — pure logic, mocked LLM/Whisper (fast, no network).

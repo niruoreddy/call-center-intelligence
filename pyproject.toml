@@ -7,7 +7,28 @@ name = "call-center-intelligence"
 version = "0.1.0"
 description = "Production-grade AI-powered call center QA triage pipeline."
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+    "pydantic>=2.6",
+    "sqlalchemy>=2.0",
+    "python-dotenv>=1.0",
+    "mutagen>=1.47",
+    "reportlab>=4.0",
+    "numpy>=1.26",
+    "soundfile>=0.12",
+    "langgraph>=0.4",
+    "langchain>=0.3",
+    "langchain-core>=0.3",
+    "langchain-openai>=0.2",
+    "langchain-google-genai>=2.0",
+    "langchain-groq>=0.2",
+    "faster-whisper>=1.0",
+    "gradio>=5.0",
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "pre-commit>=3.6",
+    "tenacity>=8.2",
+    "pytest-cov>=5.0",
+]
 
 [tool.setuptools]
 package-dir = {"" = "src"}
