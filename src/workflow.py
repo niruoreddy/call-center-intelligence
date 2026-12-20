@@ -19,7 +19,7 @@ from agents.sentiment import analyze_sentiment
 from agents.summarize import summarize
 from agents.transcription import transcribe
 from security.classifier import classify
-from security.guard import gate_input
+from security.guard import gate_input, redact_pii
 from services.db import save_call
 from utils.config import Settings, load_settings
 
@@ -130,18 +130,33 @@ def persist_blocked_node(state: AgentState) -> dict:
     return {"call_id": sid, "notes": new_state["notes"]}
 
 
+def _redact_text(text) -> str:
+    """Redact PII from a single text field (idempotent, storage-safe)."""
+    return redact_pii(text or "").text
+
+
+def _redact_texts(texts) -> list:
+    return [_redact_text(t) for t in (texts or [])]
+
+
 def transcribe_node(state: AgentState) -> dict:
     settings = _settings(state)
     notes = list(state.get("notes", []) or [])
     try:
         result, _ = transcribe(state["audio_path"], model_size=settings.whisper_model)
-        transcript = result.text.strip()
-        guard = gate_input(transcript)
-        classification = classify(transcript)
+        raw_transcript = result.text.strip()
+        guard = gate_input(raw_transcript)
+        classification = classify(raw_transcript)
         blocked = guard.severity == "high"
+        # Everything downstream reads the redacted text only — the raw transcript
+        # never enters the state, the database, a note, an error message or a log line.
+        redacted_transcript = guard.redacted_text
+        segments = [
+            {**s, "text": _redact_text(s.get("text", ""))} for s in [s.model_dump() for s in result.segments]
+        ]
         return {
-            "transcript": transcript,
-            "segments": [s.model_dump() for s in result.segments],
+            "transcript": redacted_transcript,
+            "segments": segments,
             "language": result.language,
             "duration_seconds": result.duration_seconds,
             "transcription_confidence": result.confidence,
@@ -150,7 +165,7 @@ def transcribe_node(state: AgentState) -> dict:
             "guard_severity": guard.severity,
             "guard_blocked": blocked,
             "classification_label": classification.label,
-            "redacted_text": guard.redacted_text,
+            "redacted_text": redacted_transcript,
             "status": "blocked" if blocked else "transcribed",
             "notes": notes + ["transcribed"],
             "call_id": state.get("call_id", ""),
@@ -159,8 +174,8 @@ def transcribe_node(state: AgentState) -> dict:
     except Exception as exc:  # noqa: BLE001
         return {
             "status": "failed",
-            "llm_error": str(exc),
-            "notes": notes + [f"transcription failed: {exc}"],
+            "llm_error": _redact_text(str(exc)),
+            "notes": notes + [_redact_text(f"transcription failed: {exc}")],
             "guard_blocked": False,
             "call_id": state.get("call_id", ""),
             "settings": settings,
@@ -181,10 +196,10 @@ def intent_node(state: AgentState) -> dict:
     try:
         out, _ = classify_intent(transcript, settings)
         return {
-            "intent": out.intent,
+            "intent": _redact_text(out.intent),
             "intent_confidence": out.confidence,
-            "intent_rationale": out.rationale,
-            "intent_sub_category": out.sub_category,
+            "intent_rationale": _redact_text(out.rationale),
+            "intent_sub_category": _redact_text(out.sub_category),
             "llm_error": "",
         }
     except Exception as exc:  # noqa: BLE001
@@ -193,7 +208,7 @@ def intent_node(state: AgentState) -> dict:
             "intent_confidence": 0.0,
             "intent_rationale": "",
             "intent_sub_category": "",
-            "llm_error": str(exc),
+            "llm_error": _redact_text(str(exc)),
         }
 
 
@@ -203,7 +218,7 @@ def sentiment_node(state: AgentState) -> dict:
     try:
         out, _ = analyze_sentiment(transcript, settings)
         return {
-            "sentiment": out.sentiment,
+            "sentiment": _redact_text(out.sentiment),
             "sentiment_confidence": out.confidence,
             "sentiment_score": out.overall_score,
             "llm_error": "",
@@ -213,7 +228,7 @@ def sentiment_node(state: AgentState) -> dict:
             "sentiment": "neutral",
             "sentiment_confidence": 0.0,
             "sentiment_score": 0.0,
-            "llm_error": str(exc),
+            "llm_error": _redact_text(str(exc)),
         }
 
 
@@ -224,16 +239,16 @@ def quality_node(state: AgentState) -> dict:
         out, _ = score_quality(transcript, settings)
         return {
             "quality_score": out.overall_score,
-            "quality_issues": out.issues,
-            "quality_rationale": out.rationale,
+            "quality_issues": _redact_texts(out.issues),
+            "quality_rationale": _redact_text(out.rationale),
             "llm_error": "",
         }
     except Exception as exc:  # noqa: BLE001
         return {
             "quality_score": 0.0,
-            "quality_issues": [str(exc)],
+            "quality_issues": [_redact_text(str(exc))],
             "quality_rationale": "",
-            "llm_error": str(exc),
+            "llm_error": _redact_text(str(exc)),
         }
 
 
@@ -243,13 +258,13 @@ def summarize_node(state: AgentState) -> dict:
     try:
         out, _ = summarize(transcript, settings)
         return {
-            "summary": out.summary,
-            "key_points": out.key_points,
-            "resolution": out.resolution,
+            "summary": _redact_text(out.summary),
+            "key_points": _redact_texts(out.key_points),
+            "resolution": _redact_text(out.resolution),
             "llm_error": "",
         }
     except Exception as exc:  # noqa: BLE001
-        return {"summary": "", "key_points": [], "resolution": "", "llm_error": str(exc)}
+        return {"summary": "", "key_points": [], "resolution": "", "llm_error": _redact_text(str(exc))}
 
 
 def escalate_node(state: AgentState) -> dict:
@@ -261,18 +276,18 @@ def escalate_node(state: AgentState) -> dict:
         )
         return {
             "escalate": out.escalate,
-            "escalation_priority": out.priority,
-            "escalation_reason": out.reason,
-            "escalation_queue": out.suggested_queue,
+            "escalation_priority": _redact_text(out.priority),
+            "escalation_reason": _redact_text(out.reason),
+            "escalation_queue": _redact_text(out.suggested_queue),
             "llm_error": "",
         }
     except Exception as exc:  # noqa: BLE001
         return {
             "escalate": False,
             "escalation_priority": "low",
-            "escalation_reason": str(exc),
+            "escalation_reason": _redact_text(str(exc)),
             "escalation_queue": "standard",
-            "llm_error": str(exc),
+            "llm_error": _redact_text(str(exc)),
         }
 
 

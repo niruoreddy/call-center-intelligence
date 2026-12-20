@@ -12,6 +12,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from security.guard import redact_pii
 from utils.config import Settings
 
 
@@ -95,10 +96,12 @@ def run_chain(
                 chat = _make_chat(settings, provider, fallback=fallback)
                 from langchain_core.messages import HumanMessage, SystemMessage
 
+                # Last step before the provider call: strip any PII that survived
+                # upstream redaction so no raw value can reach the provider.
                 converted = [
-                    SystemMessage(content=msg["content"])
+                    SystemMessage(content=redact_pii(msg["content"]).text)
                     if msg.get("role") == "system"
-                    else HumanMessage(content=msg["content"])
+                    else HumanMessage(content=redact_pii(msg["content"]).text)
                     for msg in messages
                 ]
                 resp = chat.invoke(converted)

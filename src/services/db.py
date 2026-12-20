@@ -9,7 +9,12 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from database.models import Base, Call, Segment, _utcnow
+from security.guard import redact_pii
 from utils.config import Settings
+
+
+def _redacted(text) -> str:
+    return redact_pii(text or "").text
 
 
 def init_db(settings: Settings):
@@ -38,29 +43,30 @@ def save_call(settings: Settings, state: dict, session: Session | None = None) -
             duration_seconds=float(state.get("duration_seconds", 0.0) or 0.0),
             language=state.get("language", "en"),
             status=state.get("status", "processed"),
-            transcript=state.get("transcript", ""),
-            intent=state.get("intent", "general_inquiry"),
+            # PII never reaches the database: everything stored is redacted
+            transcript=_redacted(state.get("transcript", "")),
+            intent=_redacted(state.get("intent", "general_inquiry")),
             intent_confidence=float(state.get("intent_confidence", 0.0) or 0.0),
-            sentiment=state.get("sentiment", "neutral"),
+            sentiment=_redacted(state.get("sentiment", "neutral")),
             sentiment_confidence=float(state.get("sentiment_confidence", 0.0) or 0.0),
             sentiment_score=float(state.get("sentiment_score", 0.0) or 0.0),
             quality_score=float(state.get("quality_score", 0.0) or 0.0),
             escalate=bool(state.get("escalate", False)),
-            escalation_priority=state.get("escalation_priority", "low"),
-            escalation_reason=state.get("escalation_reason", ""),
-            escalation_queue=state.get("escalation_queue", "standard"),
-            summary=state.get("summary", ""),
-            key_points=state.get("key_points", []) or [],
-            resolution=state.get("resolution", ""),
+            escalation_priority=_redacted(state.get("escalation_priority", "low")),
+            escalation_reason=_redacted(state.get("escalation_reason", "")),
+            escalation_queue=_redacted(state.get("escalation_queue", "standard")),
+            summary=_redacted(state.get("summary", "")),
+            key_points=[_redacted(p) for p in (state.get("key_points", []) or [])],
+            resolution=_redacted(state.get("resolution", "")),
             guard_severity=state.get("guard_severity", "none"),
             guard_threat=bool(state.get("guard_threat", False)),
             guard_blocked=bool(state.get("guard_blocked", False)),
             classification_label=state.get("classification_label", "safe"),
             chain_used=state.get("chain_used", []) or [],
             chain_attempts=state.get("chain_attempts", []) or [],
-            llm_error=state.get("llm_error", ""),
-            redacted_text=state.get("redacted_text", ""),
-            notes=state.get("notes", []) or [],
+            llm_error=_redacted(state.get("llm_error", "")),
+            redacted_text=_redacted(state.get("redacted_text", "")),
+            notes=[_redacted(n) for n in (state.get("notes", []) or [])],
             segments=[],
         )
         for i, seg in enumerate(state.get("segments", []) or []):
@@ -69,7 +75,7 @@ def save_call(settings: Settings, state: dict, session: Session | None = None) -
                     idx=i,
                     start_sec=float(seg.get("start", 0.0)),
                     end_sec=float(seg.get("end", 0.0)),
-                    text=seg.get("text", ""),
+                    text=_redacted(seg.get("text", "")),
                 )
             )
         sess.add(call)
