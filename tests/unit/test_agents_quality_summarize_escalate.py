@@ -12,56 +12,61 @@ def _fake(out):
 
 
 # ---- Quality ----
+def _dim_set(score, **kw):
+    out = {"score": score, "justification": "Justification with [00:05] timestamp."}
+    out.update(kw)
+    return out
+
+
+def _quality_fake_output(**dims):
+    defaults = {
+        name: _dim_set(70)
+        for name in ("professionalism", "empathy", "problem_resolution", "compliance", "clarity")
+    }
+    defaults.update(dims)
+    return {"dimensions": defaults, "compliance_flags": [], "rationale": "decent"}
+
+
 def test_quality_empty(test_settings):
     out, _ = quality.score_quality("", test_settings)
     assert isinstance(out, QualityOutput)
     assert out.overall_score == 0.0
+    assert out.qa_incomplete is True
 
 
 def test_quality_parsed(test_settings, monkeypatch):
-    monkeypatch.setattr(
-        quality,
-        "run_json",
-        _fake(
-            {
-                "overall_score": 72.5,
-                "greeting_ok": True,
-                "problem_addressed": False,
-                "empathy_present": True,
-                "closure_present": False,
-                "issues": ["no closure"],
-                "rationale": "decent",
-            }
-        ),
+    out_json = _quality_fake_output(
+        professionalism=_dim_set(80),
+        empathy=_dim_set(70),
+        problem_resolution=_dim_set(60),
+        compliance=_dim_set(70),
+        clarity=_dim_set(60),
     )
+    monkeypatch.setattr(quality, "run_json", _fake(out_json))
     out, _ = quality.score_quality("hello...", test_settings)
-    assert out.overall_score == 72.5
+    # weighted: 0.15*80 + 0.20*70 + 0.30*60 + 0.20*70 + 0.15*60
+    assert out.overall_score == round(0.15 * 80 + 0.20 * 70 + 0.30 * 60 + 0.20 * 70 + 0.15 * 60, 1)
     assert out.greeting_ok is True
-    assert out.problem_addressed is False
-    assert out.issues == ["no closure"]
-
-
-def test_quality_bool_coercion(test_settings, monkeypatch):
-    monkeypatch.setattr(
-        quality,
-        "run_json",
-        _fake(
-            {
-                "overall_score": 60,
-                "greeting_ok": "yes",
-                "problem_addressed": "no",
-                "empathy_present": 1,
-                "closure_present": "true",
-                "issues": "stuck",
-                "rationale": "",
-            }
-        ),
-    )
-    out, _ = quality.score_quality("hi", test_settings)
-    assert out.greeting_ok is True
-    assert out.problem_addressed is False
     assert out.empathy_present is True
+    assert out.problem_addressed is True
     assert isinstance(out.issues, list)
+
+
+def test_quality_dimension_validation(test_settings, monkeypatch):
+    # An invalid score (a bool) forces a re-ask, then neutral 50 for that dim.
+    bad = _quality_fake_output(professionalism={"score": True, "justification": ""})
+    calls = {"n": 0}
+
+    def _run(settings, messages, **kw):
+        calls["n"] += 1
+        return bad, None
+
+    monkeypatch.setattr(quality, "run_json", _run)
+    out, _ = quality.score_quality("hi", test_settings)
+    assert calls["n"] == 2  # asked once, re-asked once
+    assert out.qa_incomplete is True
+    assert "professionalism" in out.incomplete_dimensions
+    assert out.dimensions["professionalism"].score == 50.0
 
 
 # ---- Summarize ----

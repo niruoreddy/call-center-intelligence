@@ -84,8 +84,13 @@ def _fake_chat_factory(recorded, overrides=None):
                 content = '{"sentiment":"neutral","confidence":0.8,"overall_score":0.1,"rationale":"ok"}'
             elif "call-quality scoring" in system:
                 content = (
-                    '{"overall_score":65.0,"greeting_ok":true,"problem_addressed":true,'
-                    '"empathy_present":true,"closure_present":true,"issues":["minor"],"rationale":"ok"}'
+                    '{"dimensions":{'
+                    '"professionalism":{"score":70,"justification":"Good manner [00:00]."},'
+                    '"empathy":{"score":70,"justification":"Empathetic [00:00]."},'
+                    '"problem_resolution":{"score":70,"justification":"Resolved [00:00]."},'
+                    '"compliance":{"score":70,"justification":"Compliant [00:00]."},'
+                    '"clarity":{"score":70,"justification":"Clear [00:00]."}},'
+                    '"compliance_flags":[],"rationale":"ok"}'
                 )
             elif "call-summarization" in system:
                 content = overrides.get(

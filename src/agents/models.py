@@ -40,14 +40,71 @@ class SentimentOutput(BaseModel):
 
 
 # --- Quality ---------------------------------------------------------------
+# Documented thresholds used to derive the legacy booleans from the five
+# dimension scores (so nothing else breaks). A dimension >= 60 means the call
+# demonstrated that behavior; below 60 it did not.
+GREETING_THRESHOLD = 60.0
+PROBLEM_ADDRESSED_THRESHOLD = 60.0
+EMPATHY_THRESHOLD = 60.0
+CLOSURE_THRESHOLD = 60.0
+
+
+class DimensionScore(BaseModel):
+    score: float = 0.0  # 0..100 (clamped)
+    justification: str = ""
+    timestamps: list[str] = Field(default_factory=list)
+
+
+class ComplianceFlag(BaseModel):
+    flag: str = ""
+    severity: str = "minor"  # minor | major | critical
+    timestamp: str = ""
+
+
 class QualityOutput(BaseModel):
-    overall_score: float = 0.0  # 0..100
+    # Five weighted dimensions (0..100). The overall score is computed in code
+    # from these, never trusted from the model.
+    dimensions: dict[str, DimensionScore] = Field(default_factory=dict)
+    compliance_flags: list[ComplianceFlag] = Field(default_factory=list)
+    # Legacy booleans — derived from the dimensions, never set by the model.
     greeting_ok: bool = False
     problem_addressed: bool = False
     empathy_present: bool = False
     closure_present: bool = False
     issues: list[str] = Field(default_factory=list)
     rationale: str = ""
+    overall_score: float = 0.0  # computed in code from dimensions
+    llm_reported_total: float | None = None  # audit only, never used for scoring
+    # Metadata about the scoring run
+    qa_incomplete: bool = False
+    incomplete_dimensions: list[str] = Field(default_factory=list)
+    weights: dict[str, float] = Field(default_factory=dict)
+    prompt_transcript: str = ""  # redacted transcript used for the QA prompt (audit only)
+
+    def qa_payload(self) -> dict:
+        """Serializable dimensions payload persisted on the call."""
+        incomplete = set(self.incomplete_dimensions)
+        dimensions: dict[str, dict] = {}
+        for name, dim in self.dimensions.items():
+            dimensions[name] = {
+                "score": dim.score,
+                "weight": self.weights.get(name, 0.0),
+                "justification": dim.justification,
+                "timestamps": list(dim.timestamps),
+                "valid": name not in incomplete,
+            }
+        return {
+            "dimensions": dimensions,
+            "weights": dict(self.weights),
+            "overall_score": self.overall_score,
+            "flags": [
+                {"flag": f.flag, "severity": f.severity, "timestamp": f.timestamp}
+                for f in self.compliance_flags
+            ],
+            "llm_reported_total": self.llm_reported_total,
+            "incomplete_dimensions": list(self.incomplete_dimensions),
+            "qa_incomplete": self.qa_incomplete,
+        }
 
 
 # --- Summary ---------------------------------------------------------------
@@ -91,6 +148,9 @@ class WorkflowState(BaseModel):
     quality_score: float = 0.0
     quality_issues: list[str] = Field(default_factory=list)
     quality_rationale: str = ""
+    qa_dimensions: dict = Field(default_factory=dict)
+    qa_incomplete: bool = False
+    qa_incomplete_dimensions: list[str] = Field(default_factory=list)
     escalate: bool = False
     escalation_priority: str = "low"
     escalation_reason: str = ""

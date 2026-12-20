@@ -33,6 +33,8 @@ class Call(Base):
     sentiment_confidence = mapped_column(Float, default=0.0)
     sentiment_score = mapped_column(Float, default=0.0)
     quality_score = mapped_column(Float, default=0.0)
+    qa_dimensions = mapped_column(JSON, default=dict)
+    qa_incomplete = mapped_column(Boolean, default=False)
     escalate = mapped_column(Boolean, default=False)
     escalation_priority = mapped_column(String(32), default="low")
     escalation_reason = mapped_column(Text, default="")

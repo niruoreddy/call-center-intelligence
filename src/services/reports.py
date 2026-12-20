@@ -132,7 +132,7 @@ def generate_report(call: dict, settings: Settings, out_dir: Path | None = None)
 
     story.append(Paragraph("Quality & Sentiment", h1))
     summary_rows = [
-        ["Overall quality", f"{call.get('quality_score', 0.0):.1f} / 100"],
+        ["Overall quality", f"{call.get('quality_score', 0.0):.1f} / 100 (computed in code)"],
         ["Sentiment", f"{call.get('sentiment', 'neutral')}  ({call.get('sentiment_score', 0.0):+.2f})"],
         ["Escalation", "YES" if call.get("escalate") else "NO"],
         ["Priority", str(call.get("escalation_priority", "low")).upper()],
@@ -140,6 +140,43 @@ def generate_report(call: dict, settings: Settings, out_dir: Path | None = None)
     ]
     story.append(_kv_table(summary_rows, body))
     story.append(Spacer(1, 6))
+
+    # QA dimensions (S2): five weighted dimensions + justifications + flags
+    qa = call.get("qa_dimensions") or {}
+    dims = qa.get("dimensions") or {}
+    if dims:
+        story.append(Paragraph("QA Dimensions", h1))
+        rows = []
+        for name, dim in dims.items():
+            weight = (qa.get("weights") or {}).get(name, 0.0)
+            ts = dim.get("timestamps") or []
+            rows.append(
+                [
+                    f"{name.replace('_', ' ').capitalize()} ({weight:.0%})",
+                    f"<b>{dim.get('score', 0.0):.1f}/100</b>"
+                    + (f"  &nbsp;<i>{dim.get('justification', '')}</i>" if dim.get("justification") else "")
+                    + (f"  <i>[{', '.join(ts)}]</i>" if ts else ""),
+                ]
+            )
+        story.append(_kv_table(rows, body))
+        story.append(Spacer(1, 6))
+        flags = qa.get("flags") or []
+        if flags:
+            story.append(Paragraph("Compliance Flags", h1))
+            for f in flags:
+                sev = (f.get("severity") or "minor").upper()
+                ts = f.get("timestamp", "")
+                story.append(Paragraph(f"• [{sev}] {f.get('flag', '?')}{f'  ({ts})' if ts else ''}", body))
+            story.append(Spacer(1, 6))
+        if call.get("qa_incomplete"):
+            story.append(
+                Paragraph(
+                    "⚠️ QA incomplete — a dimension was missing/invalid after one re-ask; "
+                    f"neutral 50 used for: {', '.join(qa.get('incomplete_dimensions') or [])}.",
+                    small,
+                )
+            )
+            story.append(Spacer(1, 6))
 
     story.append(Paragraph("Intent & Resolution", h1))
     story.append(

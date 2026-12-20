@@ -47,6 +47,9 @@ class AgentState(TypedDict, total=False):
     quality_score: float
     quality_issues: list
     quality_rationale: str
+    qa_dimensions: dict
+    qa_incomplete: bool
+    qa_incomplete_dimensions: list
     escalate: bool
     escalation_priority: str
     escalation_reason: str
@@ -235,12 +238,17 @@ def sentiment_node(state: AgentState) -> dict:
 def quality_node(state: AgentState) -> dict:
     settings = _settings(state)
     transcript = state.get("transcript", "")
+    summary = state.get("summary", "")
+    segments = state.get("segments", []) or []
     try:
-        out, _ = score_quality(transcript, settings)
+        out, _ = score_quality(transcript, settings, summary=summary, segments=segments)
         return {
             "quality_score": out.overall_score,
             "quality_issues": _redact_texts(out.issues),
             "quality_rationale": _redact_text(out.rationale),
+            "qa_dimensions": out.qa_payload(),
+            "qa_incomplete": out.qa_incomplete,
+            "qa_incomplete_dimensions": list(out.incomplete_dimensions),
             "llm_error": "",
         }
     except Exception as exc:  # noqa: BLE001
@@ -248,6 +256,9 @@ def quality_node(state: AgentState) -> dict:
             "quality_score": 0.0,
             "quality_issues": [_redact_text(str(exc))],
             "quality_rationale": "",
+            "qa_dimensions": {},
+            "qa_incomplete": True,
+            "qa_incomplete_dimensions": [],
             "llm_error": _redact_text(str(exc)),
         }
 
@@ -335,9 +346,9 @@ def build_graph():
         {"blocked": "persist_blocked", "failed": "failed", "agents": "intent"},
     )
     graph.add_edge("intent", "sentiment")
-    graph.add_edge("sentiment", "quality")
-    graph.add_edge("quality", "summarize")
-    graph.add_edge("summarize", "escalate")
+    graph.add_edge("sentiment", "summarize")
+    graph.add_edge("summarize", "quality")
+    graph.add_edge("quality", "escalate")
     graph.add_edge("escalate", "persist")
     graph.add_edge("persist", END)
     graph.add_edge("persist_blocked", END)

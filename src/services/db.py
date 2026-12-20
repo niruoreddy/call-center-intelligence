@@ -17,6 +17,32 @@ def _redacted(text) -> str:
     return redact_pii(text or "").text
 
 
+def _redact_qa(payload):
+    """PII-safety for the qa_dimensions payload stored on a call."""
+    if not isinstance(payload, dict):
+        return {}
+    out = dict(payload)
+    dims = payload.get("dimensions") or {}
+    redacted_dims = {}
+    for name, dim in dims.items():
+        if isinstance(dim, dict):
+            redacted_dims[name] = {
+                **dim,
+                "justification": _redacted(dim.get("justification", "")),
+                "timestamps": list(dim.get("timestamps", []) or []),
+            }
+        else:
+            redacted_dims[name] = dim
+    out["dimensions"] = redacted_dims
+    flags = payload.get("flags") or []
+    out["flags"] = [
+        {**f, "flag": _redacted(f.get("flag", "")), "timestamp": str(f.get("timestamp", ""))}
+        for f in flags
+        if isinstance(f, dict)
+    ]
+    return out
+
+
 def init_db(settings: Settings):
     settings.db_path.parent.mkdir(parents=True, exist_ok=True)
     engine = create_engine(f"sqlite:///{settings.db_path}", echo=False)
@@ -51,6 +77,8 @@ def save_call(settings: Settings, state: dict, session: Session | None = None) -
             sentiment_confidence=float(state.get("sentiment_confidence", 0.0) or 0.0),
             sentiment_score=float(state.get("sentiment_score", 0.0) or 0.0),
             quality_score=float(state.get("quality_score", 0.0) or 0.0),
+            qa_dimensions=_redact_qa(state.get("qa_dimensions") or {}),
+            qa_incomplete=bool(state.get("qa_incomplete", False)),
             escalate=bool(state.get("escalate", False)),
             escalation_priority=_redacted(state.get("escalation_priority", "low")),
             escalation_reason=_redacted(state.get("escalation_reason", "")),
@@ -120,6 +148,8 @@ def call_to_dict(call: Call) -> dict:
         "sentiment_confidence": call.sentiment_confidence,
         "sentiment_score": call.sentiment_score,
         "quality_score": call.quality_score,
+        "qa_dimensions": call.qa_dimensions or {},
+        "qa_incomplete": call.qa_incomplete,
         "escalate": call.escalate,
         "escalation_priority": call.escalation_priority,
         "escalation_reason": call.escalation_reason,
