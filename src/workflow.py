@@ -20,7 +20,15 @@ from agents.summarize import summarize
 from agents.transcription import transcribe
 from security.classifier import classify
 from security.guard import gate_input, redact_pii
-from services.db import save_call
+from security.guard import redact_pii as _redact_pii
+from services.audit import record
+from services.db import (
+    get_cached_transcription,
+    increment_cache_hits,
+    new_call_id,
+    put_cached_transcription,
+    save_call,
+)
 from utils.config import Settings, load_settings
 
 
@@ -70,6 +78,49 @@ def _settings(state: AgentState) -> Settings:
     return state.get("settings") or load_settings()
 
 
+def _record_llm_trace(settings, result, call_id: str = "") -> None:
+    """Append one audit row per LLM attempt (provider, model, ok, latency; no content)."""
+    if result is None:
+        return
+    try:
+        if isinstance(result, dict):
+            provider = str(result.get("provider", "?"))
+            if provider == "skipped":
+                return
+            record(
+                "llm attempt",
+                call_id=call_id,
+                settings=settings,
+                provider=provider,
+                model=str(result.get("model", "?")),
+                ok=True,
+                latency_ms=int(result.get("latency_ms", 0) or 0),
+            )
+            return
+        attempts = list(getattr(result, "attempts", None) or [])
+        for a in attempts:
+            record(
+                "llm attempt",
+                call_id=call_id,
+                settings=settings,
+                provider=str(getattr(a, "provider", "?")),
+                model=str(getattr(a, "model", "?")),
+                ok=bool(getattr(a, "ok", False)),
+                latency_ms=int(getattr(a, "latency_ms", 0) or 0),
+            )
+        record(
+            "llm attempt",
+            call_id=call_id,
+            settings=settings,
+            provider=str(getattr(result, "provider", "?")),
+            model=str(getattr(result, "model", "?")),
+            ok=True,
+            latency_ms=int(getattr(result, "latency_ms", 0) or 0),
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def intake_node(state: AgentState) -> dict:
     audio_path = state.get("audio_path", "")
     notes = list(state.get("notes", []) or [])
@@ -85,10 +136,12 @@ def intake_node(state: AgentState) -> dict:
             "classification_label": "adversarial",
         }
 
+    record("call received", call_id=state.get("call_id", ""), settings=_settings(state), severity="info")
+
     from utils.audio import validate_audio_file
 
     try:
-        validate_audio_file(audio_path)
+        info = validate_audio_file(audio_path)
     except Exception as exc:  # noqa: BLE001
         return {
             "guard_blocked": True,
@@ -99,6 +152,15 @@ def intake_node(state: AgentState) -> dict:
             "notes": notes + [f"intake: invalid audio ({exc})"],
             "classification_label": "adversarial",
         }
+
+    record(
+        "audio validated",
+        call_id=state.get("call_id", ""),
+        settings=_settings(state),
+        severity="info",
+        audio_format=info.format,
+        size_bytes=info.size_bytes,
+    )
 
     text_probe = f"{audio_path} {audio_path.split('/')[-1]}"
     assessment = gate_input(text_probe)
@@ -130,6 +192,7 @@ def persist_blocked_node(state: AgentState) -> dict:
         "settings": settings,
     }
     sid = save_call(settings, {**state, **new_state, "status": "blocked"})
+    record("persisted", call_id=sid or state.get("call_id", ""), settings=settings, status="blocked")
     return {"call_id": sid, "notes": new_state["notes"]}
 
 
@@ -142,21 +205,129 @@ def _redact_texts(texts) -> list:
     return [_redact_text(t) for t in (texts or [])]
 
 
+def _audio_sha256(audio_path: str) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(audio_path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def transcribe_node(state: AgentState) -> dict:
     settings = _settings(state)
     notes = list(state.get("notes", []) or [])
     try:
-        result, _ = transcribe(state["audio_path"], model_size=settings.whisper_model)
+        audio_path = state["audio_path"]
+        audio_id = _audio_sha256(audio_path)
+        call_id = state.get("call_id", "")
+        record("transcription started", call_id=call_id, settings=settings, model_size=settings.whisper_model)
+
+        cached = get_cached_transcription(settings, audio_id)
+        if cached is not None:
+            # Cache hit — the redacted transcript is reused without re-transcribing.
+            increment_cache_hits(settings, audio_id)
+            record(
+                "transcription cache hit", call_id=call_id, settings=settings, hits=cached.get("hits", 0) + 1
+            )
+            segments = [
+                {
+                    **(s if isinstance(s, dict) else {"start": 0.0, "end": 0.0, "text": str(s)}),
+                    "text": _redact_text((s or {}).get("text", "") if isinstance(s, dict) else str(s)),
+                }
+                for s in (cached.get("segments") or [])
+            ]
+            redacted_transcript = cached.get("text", "")
+            guard = gate_input(redacted_transcript)
+            classification = classify(redacted_transcript)
+            blocked = guard.severity == "high"
+            record(
+                "guard assessed",
+                settings=settings,
+                call_id=call_id,
+                severity=guard.severity,
+                reasons=list(guard.reasons),
+                redaction_count=0,
+                redaction_types=[],
+            )
+            if blocked:
+                record(
+                    "blocked",
+                    call_id=call_id,
+                    settings=settings,
+                    severity="high",
+                    reasons=list(guard.reasons),
+                )
+            return {
+                "transcript": redacted_transcript,
+                "segments": segments,
+                "language": cached.get("language", "en"),
+                "duration_seconds": cached.get("duration_seconds", 0.0),
+                "transcription_confidence": cached.get("confidence", 0.0),
+                "guard_threat": guard.threat_detected or state.get("guard_threat", False),
+                "guard_reasons": list(guard.reasons),
+                "guard_severity": guard.severity,
+                "guard_blocked": blocked,
+                "classification_label": classification.label,
+                "redacted_text": redacted_transcript,
+                "status": "blocked" if blocked else "transcribed",
+                "notes": notes + ["transcribed (cache hit)"],
+                "call_id": call_id,
+                "settings": settings,
+            }
+
+        result, _ = transcribe(audio_path, model_size=settings.whisper_model)
         raw_transcript = result.text.strip()
         guard = gate_input(raw_transcript)
         classification = classify(raw_transcript)
         blocked = guard.severity == "high"
+        # Redaction metadata for the audit log (never the text itself).
+        redaction = _redact_pii(raw_transcript)
+        redaction_count = redaction.count
+        redaction_types = list(redaction.redacted)
         # Everything downstream reads the redacted text only — the raw transcript
         # never enters the state, the database, a note, an error message or a log line.
         redacted_transcript = guard.redacted_text
         segments = [
             {**s, "text": _redact_text(s.get("text", ""))} for s in [s.model_dump() for s in result.segments]
         ]
+        record(
+            "transcription completed",
+            settings=settings,
+            call_id=call_id,
+            language=result.language,
+            duration_seconds=round(result.duration_seconds, 2),
+            confidence=round(result.confidence, 3),
+            segments=len(segments),
+        )
+        put_cached_transcription(
+            settings,
+            audio_id,
+            settings.whisper_model,
+            redacted_transcript,
+            segments,
+            language=result.language,
+            duration=result.duration_seconds,
+            confidence=result.confidence,
+        )
+        record(
+            "guard assessed",
+            settings=settings,
+            call_id=call_id,
+            severity=guard.severity,
+            reasons=list(guard.reasons),
+            redaction_count=redaction_count,
+            redaction_types=redaction_types,
+        )
+        if blocked:
+            record(
+                "blocked",
+                settings=settings,
+                call_id=call_id,
+                severity="high",
+                reasons=list(guard.reasons),
+            )
         return {
             "transcript": redacted_transcript,
             "segments": segments,
@@ -171,7 +342,7 @@ def transcribe_node(state: AgentState) -> dict:
             "redacted_text": redacted_transcript,
             "status": "blocked" if blocked else "transcribed",
             "notes": notes + ["transcribed"],
-            "call_id": state.get("call_id", ""),
+            "call_id": call_id,
             "settings": settings,
         }
     except Exception as exc:  # noqa: BLE001
@@ -197,7 +368,8 @@ def intent_node(state: AgentState) -> dict:
     settings = _settings(state)
     transcript = state.get("transcript", "")
     try:
-        out, _ = classify_intent(transcript, settings)
+        out, result = classify_intent(transcript, settings)
+        _record_llm_trace(settings, result, state.get("call_id", ""))
         return {
             "intent": _redact_text(out.intent),
             "intent_confidence": out.confidence,
@@ -219,7 +391,8 @@ def sentiment_node(state: AgentState) -> dict:
     settings = _settings(state)
     transcript = state.get("transcript", "")
     try:
-        out, _ = analyze_sentiment(transcript, settings)
+        out, result = analyze_sentiment(transcript, settings)
+        _record_llm_trace(settings, result, state.get("call_id", ""))
         return {
             "sentiment": _redact_text(out.sentiment),
             "sentiment_confidence": out.confidence,
@@ -241,7 +414,17 @@ def quality_node(state: AgentState) -> dict:
     summary = state.get("summary", "")
     segments = state.get("segments", []) or []
     try:
-        out, _ = score_quality(transcript, settings, summary=summary, segments=segments)
+        out, trace = score_quality(transcript, settings, summary=summary, segments=segments)
+        _record_llm_trace(settings, trace if hasattr(trace, "attempts") else None, state.get("call_id", ""))
+        record(
+            "QA scored",
+            call_id=state.get("call_id", ""),
+            settings=settings,
+            overall_score=round(float(out.overall_score or 0.0), 1),
+            qa_incomplete=bool(out.qa_incomplete),
+            incomplete_dimensions=list(out.incomplete_dimensions or []),
+            llm_reported_total=getattr(out, "llm_reported_total", None),
+        )
         return {
             "quality_score": out.overall_score,
             "quality_issues": _redact_texts(out.issues),
@@ -267,7 +450,8 @@ def summarize_node(state: AgentState) -> dict:
     settings = _settings(state)
     transcript = state.get("transcript", "")
     try:
-        out, _ = summarize(transcript, settings)
+        out, result = summarize(transcript, settings)
+        _record_llm_trace(settings, result, state.get("call_id", ""))
         return {
             "summary": _redact_text(out.summary),
             "key_points": _redact_texts(out.key_points),
@@ -282,9 +466,26 @@ def escalate_node(state: AgentState) -> dict:
     settings = _settings(state)
     transcript = state.get("transcript", "")
     try:
-        out, _ = decide_escalation(
+        out, result = decide_escalation(
             transcript, state.get("quality_score", 0.0), state.get("sentiment_score", 0.0), settings
         )
+        _record_llm_trace(settings, result, state.get("call_id", ""))
+        record(
+            "escalation decision",
+            call_id=state.get("call_id", ""),
+            settings=settings,
+            escalate=bool(out.escalate),
+            priority=str(out.priority or ""),
+            queue=str(out.suggested_queue or ""),
+        )
+        if out.escalate:
+            record(
+                "supervisor review requested",
+                call_id=state.get("call_id", ""),
+                settings=settings,
+                priority=str(out.priority or ""),
+                queue=str(out.suggested_queue or ""),
+            )
         return {
             "escalate": out.escalate,
             "escalation_priority": _redact_text(out.priority),
@@ -307,6 +508,22 @@ def persist_node(state: AgentState) -> dict:
     notes = list(state.get("notes", []) or [])
     new_state = {**state, "settings": settings, "status": "processed", "notes": notes + ["persisted"]}
     sid = save_call(settings, new_state)
+    record(
+        "persisted",
+        call_id=sid or state.get("call_id", ""),
+        settings=settings,
+        status="processed",
+        escalate=bool(state.get("escalate")),
+    )
+    if state.get("escalate"):
+        record(
+            "supervisor review decided",
+            call_id=sid or state.get("call_id", ""),
+            settings=settings,
+            escalate=True,
+            priority=str(state.get("escalation_priority", "")),
+            queue=str(state.get("escalation_queue", "")),
+        )
     return {"call_id": sid, "status": "processed", "notes": notes + ["persisted"]}
 
 
@@ -320,6 +537,7 @@ def failed_node(state: AgentState) -> dict:
         "notes": notes + ["persisted: failed call"],
     }
     sid = save_call(settings, new_state)
+    record("persisted", call_id=sid or state.get("call_id", ""), settings=settings, status="failed")
     return {"call_id": sid, "status": "failed", "notes": notes + ["persisted: failed call"]}
 
 
@@ -368,6 +586,8 @@ def get_graph():
 
 def run_pipeline(audio_path: str, settings: Settings | None = None, call_id: str = "") -> dict:
     settings = settings or load_settings()
+    if not call_id:
+        call_id = new_call_id()
     initial: dict[str, Any] = {
         "audio_path": audio_path,
         "settings": settings,

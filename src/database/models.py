@@ -45,6 +45,7 @@ class Call(Base):
     guard_severity = mapped_column(String(32), default="none")
     guard_threat = mapped_column(Boolean, default=False)
     guard_blocked = mapped_column(Boolean, default=False)
+    guard_reasons = mapped_column(JSON, default=list)
     classification_label = mapped_column(String(32), default="safe")
     chain_used = mapped_column(JSON, default=list)
     chain_attempts = mapped_column(JSON, default=list)
@@ -54,6 +55,43 @@ class Call(Base):
     notes = mapped_column(JSON, default=list)
     report_path = mapped_column(String(512), default="")
     segments = relationship("Segment", back_populates="call", cascade="all, delete-orphan")
+
+
+class AuditLog(Base):
+    """Append-only audit trail. See services/audit.py for the append-only
+    guarantees (ORM listeners + SQLite triggers + hash chain)."""
+
+    __tablename__ = "audit_log"
+
+    id = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts = mapped_column(DateTime, default=_utcnow, nullable=False)
+    call_id = mapped_column(String(36), nullable=True, index=True)  # no cascade delete
+    event = mapped_column(String(64), nullable=False, index=True)
+    actor = mapped_column(String(64), default="system", nullable=False)
+    severity = mapped_column(String(32), default="info", nullable=False)
+    detail = mapped_column(JSON, default=dict, nullable=False)
+    prev_hash = mapped_column(String(128), default="", nullable=False)
+    hash = mapped_column(String(128), nullable=False, default="")
+
+
+class TranscriptionCache(Base):
+    """Whisper cache: redacted transcript text keyed by audio sha256.
+
+    Populated by transcribe_node and consulted there (and later by S5)
+    to skip re-transcribing identical audio. Only redacted text is ever stored.
+    """
+
+    __tablename__ = "transcription_cache"
+
+    audio_sha256 = mapped_column(String(64), primary_key=True)
+    model_size = mapped_column(String(32), default="base", nullable=False)
+    language = mapped_column(String(16), default="en", nullable=False)
+    text = mapped_column(Text, default="", nullable=False)
+    segments = mapped_column(JSON, default=list, nullable=False)
+    duration = mapped_column(Float, default=0.0, nullable=False)
+    confidence = mapped_column(Float, default=0.0, nullable=False)
+    created_at = mapped_column(DateTime, default=_utcnow, nullable=False)
+    hits = mapped_column(Integer, default=0, nullable=False)
 
 
 class Segment(Base):

@@ -13,7 +13,9 @@ SYSTEM = (
 )
 
 
-def summarize(transcript: str, settings: Settings) -> tuple[SummaryOutput, dict]:
+def summarize(
+    transcript: str, settings: Settings
+) -> tuple[SummaryOutput, object]:  # second element: LLMResult | dict | None
     if not transcript.strip():
         return SummaryOutput(summary="", key_points=[], resolution=""), {"provider": "skipped"}
 
@@ -21,7 +23,7 @@ def summarize(transcript: str, settings: Settings) -> tuple[SummaryOutput, dict]
         {"role": "system", "content": SYSTEM},
         {"role": "user", "content": f"Transcript:\n{transcript[:5000]}"},
     ]
-    parsed, _ = run_json(settings, messages)
+    parsed, result = run_json(settings, messages)
     key_points = parsed.get("key_points", [])
     if not isinstance(key_points, list):
         key_points = [str(key_points)]
@@ -30,4 +32,4 @@ def summarize(transcript: str, settings: Settings) -> tuple[SummaryOutput, dict]
         key_points=[str(p)[:300] for p in key_points][:8],
         resolution=str(parsed.get("resolution", ""))[:500],
     )
-    return out, {"provider": "llm"}
+    return out, result

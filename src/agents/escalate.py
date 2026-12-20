@@ -18,7 +18,7 @@ def decide_escalation(
     quality_score: float,
     sentiment_score: float,
     settings: Settings,
-) -> tuple[EscalationOutput, dict]:
+) -> tuple[EscalationOutput, object]:  # second element: LLMResult | dict | None
     if not transcript.strip():
         return EscalationOutput(
             escalate=False, priority="low", reason="no transcript", suggested_queue="standard"
@@ -35,7 +35,7 @@ def decide_escalation(
             ),
         },
     ]
-    parsed, _ = run_json(settings, messages)
+    parsed, result = run_json(settings, messages)
 
     def _b(v):
         if isinstance(v, bool):
@@ -55,4 +55,4 @@ def decide_escalation(
             out.priority = "high"
         if not out.reason:
             out.reason = "low quality or strongly negative sentiment"
-    return out, {"provider": "llm"}
+    return out, result

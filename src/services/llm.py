@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass, field
 
 from security.guard import redact_pii
@@ -22,6 +23,7 @@ class LLMAttempt:
     model: str
     ok: bool
     error: str = ""
+    latency_ms: int = 0
 
 
 @dataclass
@@ -30,6 +32,7 @@ class LLMResult:
     provider: str
     model: str
     attempts: list[LLMAttempt] = field(default_factory=list)
+    latency_ms: int = 0
 
 
 def _make_chat(settings: Settings, provider: str, fallback: bool = False):
@@ -93,6 +96,7 @@ def run_chain(
         # attempt 1: primary model
         for fallback in (False, True):
             try:
+                _t0 = time.perf_counter()
                 chat = _make_chat(settings, provider, fallback=fallback)
                 from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -111,6 +115,7 @@ def run_chain(
                     provider=provider,
                     model=settings.model_for(provider, fallback),
                     attempts=attempts,
+                    latency_ms=int((time.perf_counter() - _t0) * 1000),
                 )
             except Exception as exc:  # noqa: BLE001
                 last_error = str(exc)
@@ -120,6 +125,7 @@ def run_chain(
                         model=settings.model_for(provider, fallback),
                         ok=False,
                         error=last_error[:200],
+                        latency_ms=int((time.perf_counter() - _t0) * 1000),
                     )
                 )
                 continue

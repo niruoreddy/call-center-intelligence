@@ -12,7 +12,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agents.dimensions import DIMENSION_WEIGHTS
 from services.captcha import new_challenge, verify_challenge
 from services.db import aggregate_stats, get_call, list_calls
-from services.reports import generate_batch_report, generate_report
+from services.reports import (
+    export_batch_json,
+    export_call_json,
+    generate_batch_report,
+    generate_report,
+)
 from utils.config import load_settings
 from workflow import run_pipeline
 
@@ -125,6 +130,27 @@ def handle_batch_report():
         return None
     path = generate_batch_report(calls, settings)
     return str(path)
+
+
+def handle_report_json(call_id):
+    if not call_id:
+        return None
+    try:
+        path = export_call_json(call_id, settings=settings)
+        return str(path)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def handle_batch_report_json():
+    calls = list_calls(settings, limit=100)
+    if not calls:
+        return None
+    try:
+        path = export_batch_json(settings=settings)
+        return str(path)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _recent_call_choices(limit=25):
@@ -309,6 +335,8 @@ def build_app():
                         guard_md = gr.Markdown("")
                         btn_report = gr.Button("📄 Generate PDF report", variant="secondary")
                         report_file = gr.File(label="Report", visible=True)
+                        btn_report_json = gr.Button("⬇️ Download JSON", variant="secondary")
+                        report_json_file = gr.File(label="JSON report", visible=True)
 
                 btn_new.click(handle_new_challenge, outputs=[captcha_token, captcha_challenge])
                 btn_verify.click(
@@ -330,6 +358,7 @@ def build_app():
                     ],
                 )
                 btn_report.click(handle_report, inputs=[call_id_state], outputs=[report_file])
+                btn_report_json.click(handle_report_json, inputs=[call_id_state], outputs=[report_json_file])
 
             # ---- Tab 2: Transcription ----
             with gr.Tab("Transcription"):
@@ -402,6 +431,11 @@ def build_app():
                 batch_file = gr.File(label="Batch report", visible=False)
                 btn_batch.click(handle_batch_report, outputs=[batch_file]).then(
                     lambda f: gr.update(visible=bool(f)), inputs=[batch_file], outputs=[batch_file]
+                )
+                btn_batch_json = gr.Button("⬇️ Download batch JSON", variant="secondary")
+                batch_json_file = gr.File(label="Batch JSON report", visible=False)
+                btn_batch_json.click(handle_batch_report_json, outputs=[batch_json_file]).then(
+                    lambda f: gr.update(visible=bool(f)), inputs=[batch_json_file], outputs=[batch_json_file]
                 )
                 gr.Markdown("### Provider chain")
                 provider_md = gr.Markdown(handle_provider_info())

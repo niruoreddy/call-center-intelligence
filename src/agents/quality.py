@@ -195,7 +195,7 @@ def score_quality(
     settings: Settings,
     summary: str = "",
     segments: list | None = None,
-) -> tuple[QualityOutput, dict]:
+) -> tuple[QualityOutput, object]:  # second element: LLMResult | dict | None
     transcript = (transcript or "").strip()
     if not transcript:
         return QualityOutput(
@@ -212,8 +212,9 @@ def score_quality(
     ]
 
     # --- first ask ----------------------------------------------------------
+    result = None
     try:
-        parsed, _ = run_json(settings, messages)
+        parsed, result = run_json(settings, messages)
     except Exception:
         parsed = {}
 
@@ -240,7 +241,7 @@ def score_quality(
         )
         reask_messages = list(messages) + [{"role": "user", "content": reask_prompt}]
         try:
-            parsed2, _ = run_json(settings, reask_messages)
+            parsed2, result2 = run_json(settings, reask_messages)
             if isinstance(parsed2, dict):
                 re_dims = _parse_dimensions(parsed2)
                 for d in bad:
@@ -252,6 +253,23 @@ def score_quality(
                     flags = _parse_flags(parsed2)
         except Exception:
             pass
+        else:
+            # Merge the re-ask trace into a synthetic LLMResult so the workflow can
+            # record every attempt (failed + succeeded) for this node.
+            if result2 is not None and result2 is not result:
+                from services.llm import LLMResult
+
+                attempts = list(getattr(result, "attempts", []) or []) + list(
+                    getattr(result2, "attempts", []) or []
+                )
+                result = LLMResult(
+                    text=result2.text,
+                    provider=result2.provider,
+                    model=result2.model,
+                    attempts=attempts,
+                    latency_ms=int(getattr(result, "latency_ms", 0) or 0)
+                    + int(getattr(result2, "latency_ms", 0) or 0),
+                )
 
     # --- finalize -----------------------------------------------------------
     incomplete: list[str] = []
@@ -311,4 +329,7 @@ def score_quality(
         weights=dict(DIMENSION_WEIGHTS),
         prompt_transcript=transcript[:SEGMENT_LIMIT],
     )
-    return out, {"provider": "llm", "llm_reported_total": llm_reported_total}
+    return out, result if result is not None else {
+        "provider": "skipped",
+        "llm_reported_total": llm_reported_total,
+    }

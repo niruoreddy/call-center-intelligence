@@ -8,7 +8,7 @@ from pathlib import Path
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from database.models import Base, Call, Segment, _utcnow
+from database.models import Base, Call, Segment, TranscriptionCache, _utcnow
 from security.guard import redact_pii
 from utils.config import Settings
 
@@ -43,10 +43,37 @@ def _redact_qa(payload):
     return out
 
 
-def init_db(settings: Settings):
-    settings.db_path.parent.mkdir(parents=True, exist_ok=True)
+def ensure_schema(settings: Settings) -> None:
+    """Create missing tables and add columns missing from an existing (old) DB.
+
+    Idempotent. Safe to call on every startup; old `calls.db` files keep working.
+    """
     engine = create_engine(f"sqlite:///{settings.db_path}", echo=False)
     Base.metadata.create_all(engine)
+    with engine.connect() as conn:
+        cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(calls)").fetchall()}
+        if "qa_dimensions" not in cols:
+            conn.exec_driver_sql("ALTER TABLE calls ADD COLUMN qa_dimensions TEXT DEFAULT '{}'")
+        if "qa_incomplete" not in cols:
+            conn.exec_driver_sql("ALTER TABLE calls ADD COLUMN qa_incomplete BOOLEAN DEFAULT 0")
+        if "guard_reasons" not in cols:
+            conn.exec_driver_sql("ALTER TABLE calls ADD COLUMN guard_reasons JSON DEFAULT '[]'")
+        # Append-only triggers on audit_log (idempotent)
+        conn.exec_driver_sql(
+            "CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log "
+            "BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END"
+        )
+        conn.exec_driver_sql(
+            "CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log "
+            "BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END"
+        )
+        conn.commit()
+
+
+def init_db(settings: Settings):
+    settings.db_path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_schema(settings)
+    engine = create_engine(f"sqlite:///{settings.db_path}", echo=False)
     SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
     return engine, SessionLocal
 
@@ -89,6 +116,7 @@ def save_call(settings: Settings, state: dict, session: Session | None = None) -
             guard_severity=state.get("guard_severity", "none"),
             guard_threat=bool(state.get("guard_threat", False)),
             guard_blocked=bool(state.get("guard_blocked", False)),
+            guard_reasons=[_redacted(r) for r in (state.get("guard_reasons") or [])],
             classification_label=state.get("classification_label", "safe"),
             chain_used=state.get("chain_used", []) or [],
             chain_attempts=state.get("chain_attempts", []) or [],
@@ -160,6 +188,7 @@ def call_to_dict(call: Call) -> dict:
         "guard_severity": call.guard_severity,
         "guard_threat": call.guard_threat,
         "guard_blocked": call.guard_blocked,
+        "guard_reasons": call.guard_reasons or [],
         "classification_label": call.classification_label,
         "chain_used": call.chain_used or [],
         "chain_attempts": call.chain_attempts or [],
@@ -201,3 +230,90 @@ def aggregate_stats(settings: Settings) -> dict:
             "blocked": blocked,
             "high_risk": high_risk,
         }
+
+
+# ---------------------------------------------------------------------------
+# Transcription cache (S3) — keyed by audio sha256, redacted text only.
+# ---------------------------------------------------------------------------
+
+
+def get_cached_transcription(settings: Settings, audio_sha256: str) -> dict | None:
+    """Return the cached transcription for this audio, or None."""
+    _, SessionLocal = init_db(settings)
+    with SessionLocal() as sess:
+        row = sess.get(TranscriptionCache, audio_sha256)
+        if row is None:
+            return None
+        return {
+            "text": row.text,
+            "segments": list(row.segments or []),
+            "language": row.language,
+            "duration_seconds": row.duration,
+            "confidence": row.confidence,
+            "model_size": row.model_size,
+            "hits": row.hits,
+        }
+
+
+def put_cached_transcription(
+    settings: Settings,
+    audio_sha256: str,
+    model_size: str,
+    text: str,
+    segments: list,
+    language: str = "en",
+    duration: float = 0.0,
+    confidence: float = 0.0,
+) -> None:
+    """Insert or refresh the cache entry. Redacted text only."""
+    _, SessionLocal = init_db(settings)
+    with SessionLocal() as sess:
+        row = sess.get(TranscriptionCache, audio_sha256)
+        if row is not None:
+            row.hits = (row.hits or 0) + 1
+            row.text = _redacted(text)
+            row.segments = [
+                {
+                    **(x if isinstance(x, dict) else {"start": 0.0, "end": 0.0, "text": str(x)}),
+                    "text": _redacted(str((x or {}).get("text", "") if isinstance(x, dict) else x)),
+                }
+                for x in (segments or [])
+            ]
+            row.language = language
+            row.duration = float(duration or 0.0)
+            row.confidence = float(confidence or 0.0)
+            row.model_size = model_size
+            sess.commit()
+            return
+        sess.add(
+            TranscriptionCache(
+                audio_sha256=audio_sha256,
+                model_size=model_size,
+                language=language,
+                text=_redacted(text),
+                segments=[
+                    {
+                        **(x if isinstance(x, dict) else {"start": 0.0, "end": 0.0, "text": str(x)}),
+                        "text": _redacted((x or {}).get("text", "") if isinstance(x, dict) else str(x)),
+                    }
+                    for x in (segments or [])
+                ],
+                duration=float(duration or 0.0),
+                confidence=float(confidence or 0.0),
+                created_at=_utcnow(),
+                hits=0,
+            )
+        )
+        sess.commit()
+
+
+def increment_cache_hits(settings: Settings, audio_sha256: str) -> int:
+    """Increment and return the hits counter for a cached audio."""
+    _, SessionLocal = init_db(settings)
+    with SessionLocal() as sess:
+        row = sess.get(TranscriptionCache, audio_sha256)
+        if row is None:
+            return 0
+        row.hits = (row.hits or 0) + 1
+        sess.commit()
+        return row.hits
