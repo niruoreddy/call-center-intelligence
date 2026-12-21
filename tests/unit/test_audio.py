@@ -88,3 +88,46 @@ def test_transcribe_audio_with_mocked_whisper(tmp_path, monkeypatch):
     assert len(out["segments"]) == 2
     assert out["language"] == "en"
     assert out["duration_seconds"] == 1.5
+
+
+def test_probe_audio_uses_ffprobe_when_available(tmp_path, monkeypatch):
+    import utils.audio as audio_mod
+
+    wav = _make_wav(tmp_path / "x.wav")
+
+    monkeypatch.setattr(
+        audio_mod.subprocess,
+        "check_output",
+        lambda cmd, **kw: "8.5\n44100\n2\n",
+    )
+
+    info = probe_audio(wav)
+    assert info.duration_seconds == 8.5
+    assert info.sample_rate == 44100
+    assert info.channels == 2
+
+
+def test_probe_audio_survives_ffprobe_failure(tmp_path, monkeypatch):
+    import utils.audio as audio_mod
+
+    wav = _make_wav(tmp_path / "x.wav")
+
+    def boom(cmd, **kw):
+        raise RuntimeError("ffprobe missing")
+
+    monkeypatch.setattr(audio_mod.subprocess, "check_output", boom)
+
+    info = probe_audio(wav)
+    assert info is not None
+
+
+def test_probe_audio_survives_mutagen_failure(tmp_path, monkeypatch):
+    wav = _make_wav(tmp_path / "x.wav")
+
+    def boom(*a, **kw):
+        raise RuntimeError("mutagen broken")
+
+    monkeypatch.setattr("mutagen.File", boom)
+
+    info = probe_audio(wav)
+    assert info is not None

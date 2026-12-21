@@ -17,6 +17,20 @@ def _redacted(text) -> str:
     return redact_pii(text or "").text
 
 
+def _parse_dt(value):
+    """Coerce a string or datetime into a naive UTC datetime (or None)."""
+    if value is None or value == "":
+        return None
+    from datetime import datetime
+
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(str(value))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _redact_qa(payload):
     """PII-safety for the qa_dimensions payload stored on a call."""
     if not isinstance(payload, dict):
@@ -73,6 +87,16 @@ def ensure_schema(settings: Settings) -> None:
             conn.exec_driver_sql("ALTER TABLE calls ADD COLUMN qa_incomplete BOOLEAN DEFAULT 0")
         if "guard_reasons" not in cols:
             conn.exec_driver_sql("ALTER TABLE calls ADD COLUMN guard_reasons JSON DEFAULT '[]'")
+        if "review_status" not in cols:
+            conn.exec_driver_sql("ALTER TABLE calls ADD COLUMN review_status VARCHAR(32) DEFAULT ''")
+        if "review_reason" not in cols:
+            conn.exec_driver_sql("ALTER TABLE calls ADD COLUMN review_reason TEXT DEFAULT ''")
+        if "reviewer" not in cols:
+            conn.exec_driver_sql("ALTER TABLE calls ADD COLUMN reviewer VARCHAR(64) DEFAULT ''")
+        if "decision" not in cols:
+            conn.exec_driver_sql("ALTER TABLE calls ADD COLUMN decision VARCHAR(32) DEFAULT ''")
+        if "reviewed_at" not in cols:
+            conn.exec_driver_sql("ALTER TABLE calls ADD COLUMN reviewed_at DATETIME DEFAULT NULL")
         seg_cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(segments)").fetchall()}
         if seg_cols and "speaker" not in seg_cols:
             conn.exec_driver_sql("ALTER TABLE segments ADD COLUMN speaker VARCHAR(16) DEFAULT ''")
@@ -142,6 +166,11 @@ def save_call(settings: Settings, state: dict, session: Session | None = None) -
             redacted_text=_redacted(state.get("redacted_text", "")),
             notes=[_redacted(n) for n in (state.get("notes", []) or [])],
             segments=[],
+            review_status=_redacted(state.get("review_status", "")),
+            review_reason=_redacted(state.get("review_reason", "")),
+            reviewer=_redacted(state.get("reviewer", "")),
+            decision=_redacted(state.get("decision", "")),
+            reviewed_at=_parse_dt(state.get("reviewed_at")),
         )
         for i, seg in enumerate(state.get("segments", []) or []):
             call.segments.append(
@@ -159,6 +188,45 @@ def save_call(settings: Settings, state: dict, session: Session | None = None) -
     finally:
         if own:
             sess.close()
+
+
+def pending_review_calls(settings: Settings, limit: int = 50) -> list[dict]:
+    """Calls waiting for supervisor review (status == 'pending_review')."""
+    _, SessionLocal = init_db(settings)
+    with SessionLocal() as sess:
+        rows = (
+            sess.execute(
+                select(Call)
+                .where(Call.status == "pending_review")
+                .order_by(Call.created_at.asc())
+                .limit(limit)
+            )
+            .scalars()
+            .all()
+        )
+        return [call_to_dict(r) for r in rows]
+
+
+def update_review(
+    settings: Settings, call_id: str, *, decision: str, reviewer: str, review_status: str, status: str
+) -> dict | None:
+    """Record a supervisor decision on a pending_review call.
+
+    Sets reviewer / decision / review_status / reviewed_at / status and commits.
+    Returns the updated call dict, or None if the call does not exist.
+    """
+    _, SessionLocal = init_db(settings)
+    with SessionLocal() as sess:
+        row = sess.get(Call, call_id)
+        if row is None:
+            return None
+        row.reviewer = (reviewer or "")[:64]
+        row.decision = (decision or "")[:32]
+        row.review_status = (review_status or "")[:32]
+        row.status = status
+        row.reviewed_at = _utcnow()
+        sess.commit()
+        return call_to_dict(row)
 
 
 def list_calls(settings: Settings, limit: int = 50, offset: int = 0) -> list[dict]:
@@ -215,6 +283,11 @@ def call_to_dict(call: Call) -> dict:
         "redacted_text": call.redacted_text,
         "notes": call.notes or [],
         "report_path": call.report_path,
+        "review_status": call.review_status or "",
+        "review_reason": call.review_reason or "",
+        "reviewer": call.reviewer or "",
+        "decision": call.decision or "",
+        "reviewed_at": call.reviewed_at.isoformat() if call.reviewed_at else None,
         "segments": [
             {"idx": s.idx, "start": s.start_sec, "end": s.end_sec, "text": s.text, "speaker": s.speaker}
             for s in (call.segments or [])

@@ -26,6 +26,7 @@ TIME_MARKER = re.compile(r"\[(\d{1,2}):(\d{2})\]")
 
 
 def assert_weights_sum_to_one() -> bool:
+    """Return True if DIMENSION_WEIGHTS still sums to 1.0 (import-time guard)."""
     return abs(sum(DIMENSION_WEIGHTS.values()) - 1.0) < 1e-6
 
 
@@ -63,38 +64,3 @@ def compute_overall(scores: dict[str, float]) -> float:
             s = NEUTRAL_SCORE
         total += w * s
     return round(total, 1)
-
-
-def to_qa_dimensions(
-    scores: dict[str, float],
-    justifications: dict[str, str],
-    flags: list[dict],
-    llm_reported_total: float | None = None,
-    incomplete_dims: list[str] | None = None,
-) -> dict:
-    """Assemble the QA-dimensions payload persisted on the call."""
-    dimensions: dict[str, dict] = {}
-    for d, w in DIMENSION_WEIGHTS.items():
-        raw = scores.get(d)
-        valid = True
-        try:
-            s = clamp_score(raw)
-        except ValueError:
-            s = NEUTRAL_SCORE
-            valid = False
-        just = str(justifications.get(d, "") or "")[:1000]
-        dimensions[d] = {
-            "score": s,
-            "weight": w,
-            "justification": just,
-            "timestamps": dimension_timestamps(just),
-            "valid": valid,
-        }
-    return {
-        "dimensions": dimensions,
-        "weights": dict(DIMENSION_WEIGHTS),
-        "overall_score": compute_overall(scores),
-        "flags": flags or [],
-        "llm_reported_total": llm_reported_total,
-        "incomplete_dimensions": incomplete_dims or [],
-    }

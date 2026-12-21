@@ -84,3 +84,82 @@ def test_aggregate_stats_with_calls(test_settings):
 
 def test_get_call_missing_returns_none(test_settings):
     assert get_call(test_settings, "does-not-exist") is None
+
+
+def test_parse_dt_handles_edges():
+    from services.db import _parse_dt
+
+    assert _parse_dt(None) is None
+    assert _parse_dt("") is None
+    assert _parse_dt("not-a-date") is None
+    assert _parse_dt("2026-01-01T10:00:00") is not None
+
+
+def test_redact_qa_strips_pii_and_keeps_structure():
+    from services.db import _redact_qa
+
+    payload = {
+        "dimensions": {
+            "compliance": {
+                "score": 50.0,
+                "justification": "met jane@example.com",
+                "timestamps": ["[00:01]"],
+            }
+        },
+        "flags": [{"flag": "call jane@example.com", "severity": "major", "timestamp": "[00:02]"}],
+    }
+    out = _redact_qa(payload)
+    assert "jane@example.com" not in out["dimensions"]["compliance"]["justification"]
+    assert "jane@example.com" not in out["flags"][0]["flag"]
+    assert out["dimensions"]["compliance"]["score"] == 50.0
+    assert _redact_qa("junk") == {}
+
+
+def test_redact_segment_handles_non_dict():
+    from services.db import _redact_segment
+
+    out = _redact_segment("not a dict")
+    assert out == {"start": 0.0, "end": 0.0, "text": "not a dict"}
+
+
+def test_update_review_missing_call_returns_none(test_settings):
+    from services.db import update_review
+
+    assert (
+        update_review(
+            test_settings,
+            "does-not-exist",
+            decision="approved",
+            reviewer="r",
+            review_status="approved",
+            status="processed",
+        )
+        is None
+    )
+
+
+def test_pending_review_calls_empty(test_settings):
+    from services.db import pending_review_calls
+
+    assert pending_review_calls(test_settings) == []
+
+
+def test_pending_review_lists_only_pending(test_settings):
+    from services.db import pending_review_calls
+
+    cid = save_call(
+        test_settings,
+        _state(status="pending_review", review_status="pending", review_reason="compliance low"),
+    )
+    listed = pending_review_calls(test_settings)
+    assert [c["id"] for c in listed] == [cid]
+    assert listed[0]["review_status"] == "pending"
+    assert listed[0]["review_reason"] == "compliance low"
+
+
+def test_increment_cache_hits_missing_key_returns_zero(test_settings):
+    from services.db import increment_cache_hits
+
+    assert increment_cache_hits(test_settings, "no-such-key") == 0
+
+    assert get_call(test_settings, "does-not-exist") is None

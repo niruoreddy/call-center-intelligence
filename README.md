@@ -1,6 +1,6 @@
 # 🎙️ Call Center Intelligence System
 
-Production-grade AI-powered call center QA triage pipeline. Upload a call recording and the system transcribes it, classifies intent and sentiment, scores quality, generates a summary + resolution, escalates when needed, and produces a PDF report — all behind a security guardrail that redacts PII and blocks adversarial input.
+Production-grade AI-powered call center QA triage pipeline. Upload a call recording and the system transcribes it, classifies intent and sentiment, scores quality, generates a summary + resolution, escalates when needed, and produces a PDF report — all behind a security guardrail that redacts PII and blocks adversarial input. Calls that flag a critical compliance or priority issue are held in a supervisor review queue until a human approves or overrides them.
 
 > Built from scratch as a capstone project — inspired by the problem statement, not by a copy of any reference solution.
 
@@ -16,12 +16,12 @@ Production-grade AI-powered call center QA triage pipeline. Upload a call record
 
 - **🎙️ Intake & security gate** — audio validation (format, size, duration) + PII redaction and adversarial/prompt-injection detection. High-severity input is refused before any LLM call.
 - **🗣️ Transcription** — faster-whisper (offline), produces text + timestamped segments.
-- **🧠 Multi-LLM triage chain** — Intent → Sentiment → Quality → Summarize → Escalate, with a pluggable multi-provider fallback chain (**Groq → Gemini → OpenAI**, configurable).
+- **🧠 Multi-LLM triage chain** — Intent → Sentiment → Quality → Summarize → Escalate, with a pluggable multi-provider fallback chain (**Groq → Gemini → OpenAI**, configurable), per-provider retry with exponential backoff on transient errors, and a no-rethrow-on-failure contract so a flaky provider never aborts the call.
 - **🛡️ Security & privacy** — deterministic, rules-based PII redaction and injection/adversarial scanner with a test corpus.
 - **📊 SQLite persistence** — calls + segments stored in a local SQLite DB.
 - **📄 PDF reports** — per-call report + portfolio batch report (reportlab, offline).
-- **🌐 Gradio UI** — CAPTCHA gate, Analyze / Transcription / Quality / Transcript / History / Escalation / Reports tabs.
-- **✋ Human-in-the-loop** — CAPTCHA gate + escalation queue for supervisor review.
+- **🌐 Gradio UI** — CAPTCHA gate, Analyze / Transcription / Quality / Transcript / History / Review queue / Reports tabs.
+- **✋ Human-in-the-loop** — CAPTCHA gate + a supervisor review queue: critical-flag, sub-40-compliance and critical-priority calls are held as `pending_review` until a supervisor approves or overrides them.
 
 ## Architecture
 
@@ -56,7 +56,7 @@ Solid arrows are always used. Dotted arrows are fallbacks that are only tried wh
 
 ### Pipeline (LangGraph)
 
-The graph has one entry point and three ways out: processed, blocked or failed.
+The graph has one entry point and five ways out: **processed**, **blocked**, **failed**, **no_speech** or **pending_review**.
 The five agents run one after another, in this order. Each one reads the
 transcript, and the escalation agent also reads the quality and sentiment scores.
 
@@ -67,16 +67,35 @@ flowchart TD
     INTAKE -->|"ok"| TR["transcribe<br/>faster-whisper + re-check the transcript"]
     TR -->|"high severity in transcript"| PB
     TR -->|"transcription error"| FAIL["failed<br/>persist failed call"]
+    TR -->|"no speech detected"| NS["no_speech<br/>persist no-speech call"]
     TR -->|"ok"| INT["intent"]
     INT --> SEN["sentiment"]
     SEN --> QUA["quality"]
     QUA --> SUM["summarize"]
     SUM --> ESC["escalate"]
-    ESC --> PER["persist<br/>status = processed"]
-    PER --> DONE(["END"])
+    ESC -->|"review-worthy call"| RV["supervisor_review<br/>status = pending_review"]
+    ESC -->|"clean call"| PER["persist<br/>status = processed"]
+    RV --> DONE(["END"])
+    PER --> DONE
     PB --> DONE
     FAIL --> DONE
+    NS --> DONE
 ```
+
+After the escalation agent decides whether the call must go to a supervisor, the
+graph routes the call one of two ways:
+
+- **Review** — the call must be reviewed before it is processed: it carries a
+  `compliance` dimension below 40, an escalation with `priority=critical`, or a
+  compliance flag with severity `critical`. The call is saved with
+  `status=pending_review`, `review_status=pending` and a `review_reason`
+  (`critical flag`, `compliance < 40` or `critical priority`). A human approves
+  or overrides it later from the **Review queue** tab, which sets the final
+  decision and moves the call to `processed`.
+- **Persist** — the call goes straight to `status=processed`.
+
+Escalation alone does not force review — only the severity-gated reasons above
+do. Everything else still persists as `processed`.
 
 | Step | What it does | Output |
 |---|---|---|
@@ -87,9 +106,10 @@ flowchart TD
 | `quality` | Scores the agent's handling out of 100 (greeting, problem, empathy, closure) | score and a list of issues |
 | `summarize` | Writes the summary | summary, key points, resolution |
 | `escalate` | Decides whether a supervisor must review | escalate flag, priority, queue |
+| `supervisor_review` | Routes review-worthy calls to human review | `status=pending_review` + review reason |
 | `persist` | Saves the call and its segments | SQLite row |
 
-If an LLM step fails, the pipeline does not stop. That step falls back to a neutral default and the error is stored with the call, so the later steps and the saved record still complete.
+If an LLM step fails, the pipeline does not stop. That step falls back to a neutral default and the error is stored with the call, so the later steps and the saved record still complete. The same applies to individual LLM **attempts** inside a step: transient errors (429 / 5xx / rate-limit-style words) are retried with exponential backoff (1.0s base, jitter, capped at 8s) up to `LLM_MAX_ATTEMPTS` (default 3), and provider errors that are clearly permanent (e.g. auth/key) are not retried — they fall straight back to the next provider in the chain.
 
 ### Multi-provider LLM fallback
 
@@ -147,7 +167,7 @@ erDiagram
         string audio_filename
         float duration_seconds
         string language
-        string status "processed, blocked or failed"
+        string status "processed, blocked, failed or pending_review"
         text transcript
         string intent
         string sentiment
@@ -164,6 +184,11 @@ erDiagram
         json chain_used
         json chain_attempts
         string report_path
+        string review_status "pending / approved / overridden / dismissed"
+        string review_reason "critical flag / compliance < 40 / critical priority"
+        string reviewer
+        string decision
+        datetime reviewed_at
     }
     SEGMENTS {
         int id PK
@@ -216,11 +241,11 @@ sequenceDiagram
 |---|---|
 | Analyze | Upload a recording and see intent, sentiment, quality, summary and escalation |
 | Transcription | The transcript with its timed segments |
-| Quality | The score breakdown and the issues found |
+| Quality | The aggregate stats and the per-call dimension breakdown |
 | Transcript | Play back and read a past call |
 | History | Recent calls and overall statistics |
-| Escalation | The queue of calls a supervisor should review |
-| Reports | Single-call and batch PDF reports |
+| Review queue | Pending-review calls: approve, override, or just refresh; the decision is recorded on the call |
+| Reports | Single-call and batch PDF reports + provider chain info |
 
 ## Tech stack
 
@@ -233,7 +258,7 @@ cd call-center-intelligence
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env   # then fill in the provider key(s) you want
-pytest                 # 110+ tests
+pytest                 # 217 tests
 python src/ui/app.py   # launch the Gradio app on http://0.0.0.0:7860
 ```
 
@@ -251,7 +276,7 @@ src/
   workflow.py   # LangGraph graph + pipeline entry point
   ui/           # Gradio app
 tests/
-  unit/         # 90+ unit tests (mocked LLM/Whisper)
+  unit/         # 185+ unit tests (mocked LLM/Whisper)
   integration/  # end-to-end workflow tests (mocked providers)
   security/     # adversarial corpus & classifier edge cases
 data/           # local DB + outputs (gitignored)
@@ -264,6 +289,8 @@ docs/           # architecture, video script, report skeleton, evidence checklis
 |---|---|---|
 | `PRIMARY_PROVIDER` | First provider to try | `GROQ` |
 | `LLM_CHAIN` | Comma-separated fallback chain (primary first) | `GROQ,GEMINI,OPENAI` |
+| `LLM_MAX_ATTEMPTS` | Max attempts per provider call before falling back (transient errors only) | `3` |
+| `LLM_BACKOFF_BASE` | Exponential-backoff multiplier in seconds (1.0 = 1s base, capped at 8s) | `1.0` |
 | `OPENAI_API_KEY` / `GEMINI_API_KEY` / `GROQ_API_KEY` | Provider keys | empty |
 | `OPENAI_MODEL` / `GEMINI_MODEL` / `GROQ_MODEL` | Model names | (see .env.example) |
 | `WHISPER_MODEL` | faster-whisper model | `base` |
@@ -272,7 +299,7 @@ docs/           # architecture, video script, report skeleton, evidence checklis
 ## Run the tests
 
 ```bash
-pytest                  # full suite (110 tests)
+pytest                  # full suite (217 tests)
 pytest tests/unit       # unit only
 pytest tests/integration  # full pipeline (mocked)
 pytest tests/security   # adversarial corpus

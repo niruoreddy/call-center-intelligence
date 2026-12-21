@@ -19,7 +19,7 @@ and emits offline PDF/JSON reports — with a security gate in front of every LL
 **Stack:** Python 3.11/3.12 · LangGraph · LangChain multi-provider · faster-whisper · Pydantic ·
 SQLite (SQLAlchemy 2.0) · Gradio · reportlab · pytest + ruff + pre-commit
 **Repo:** <https://github.com/niruoreddy/call-center-intelligence>
-**Runs:** `pytest` → 140 passed; `ruff check` + `ruff format --check` → clean (see Page 11)
+**Runs:** `pytest` → 217 passed; `ruff check` + `ruff format --check` → clean (see Page 11)
 
 ## Page 2 — Problem statement & context
 
@@ -75,6 +75,19 @@ Speaker labelling (`label_speakers`) is a **deterministic heuristic** — turn s
 cues ("thank you for calling", "how can I help", "my name is", "this is … speaking"), turns then alternate. It is **not
 acoustic diarization** and does not replace pyannote or any speaker-separation service.
 
+**Retry + supervisor review (S6):** every provider call is wrapped in retry with **exponential backoff + jitter**
+(`wait_combine(wait_exponential(min=1.0s, max=8.0s, multiplier=LLM_BACKOFF_BASE), wait_random(0, 0.5s))`), up to
+`LLM_MAX_ATTEMPTS` attempts (default 3), only for **transient** errors — HTTP 429/5xx and rate-limit/timeout/overloaded
+phrasing. Permanent errors (auth/key) skip the retry and fall straight back to the next provider. Nodes are wrapped so
+a crashing LLM step degrades to a neutral default + an audit `node failed` event instead of aborting the call — the
+pipeline persists the call either way.
+
+Calls that need a human decision — a `compliance` dimension **< 40**, a compliance flag with severity **`critical`**, or
+an escalation with priority **`critical`** — are routed to a **supervisor review** node instead of persisting as
+`processed`. The call is saved with `status=pending_review`, `review_status=pending` and a `review_reason`, and the
+Review queue tab (approve / override / refresh) applies the final decision later: `approved` → `processed`,
+`overridden` → `processed`, both audit-logged and re-checked for pending status.
+
 ## Page 4 — Requirements
 
 **Functional requirements (F1–F10)**
@@ -89,13 +102,13 @@ acoustic diarization** and does not replace pyannote or any speaker-separation s
 | F6 | Sentiment scoring (positive/neutral/negative + score) | `src/agents/sentiment.py` |
 | F7 | Quality scoring — 5 dimensions, weighted, 0–100 | `src/agents/quality.py`, `src/agents/dimensions.py` |
 | F8 | Summary + resolution | `src/agents/summarize.py` |
-| F9 | Escalation decision with priority + queue, deterministic safety net | `src/agents/escalate.py` |
+| F9 | Escalation decision + supervisor-review route (critical flag / compliance < 40 / critical priority) with priority + queue + deterministic safety net | `src/agents/escalate.py`, `src/workflow.py` |
 | F10 | Persist + report — SQLite row, per-call + batch PDF, JSON export | `src/services/db.py`, `src/services/reports.py` |
 
 **Non-functional requirements**
 - Security: rules-only adversarial scan (no model), CAPTCHA gate, hash-chained audit log,
   secrets in `.env` (gitignored), SQLite triggers + ORM listeners prevent audit-log edits.
-- Testability: ≥ 140 tests across unit/integration/security, mocked LLM and Whisper —
+- Testability: ≥ 200 tests across unit/integration/security, mocked LLM and Whisper —
   no network, no API keys needed for the suite.
 - Local-first: everything runs offline; the only network is the LLM chain when keys exist.
 - Offline-friendly: SQLite + reportlab + faster-whisper (local model).
@@ -144,9 +157,9 @@ flowchart LR
     CHAIN -.-> OPENAI["OpenAI (fallback)"]
 ```
 
-The pipeline is a single graph with **four exits**: **processed**, **blocked** (security gate),
-**failed** (transcription/error) and **no_speech** (nothing speech-like left in the audio).
-Every step is conditional.
+The pipeline is a single graph with **five exits**: **processed**, **blocked** (security gate),
+**failed** (transcription/error), **no_speech** (nothing speech-like left in the audio) and **pending_review**
+(a call that needs a human decision). Every step is conditional.
 
 ```mermaid
 flowchart TD
@@ -161,8 +174,10 @@ flowchart TD
     SEN --> QUA["quality"]
     QUA --> SUM["summarize"]
     SUM --> ESC["escalate"]
-    ESC --> PER["persist — processed"]
-    PER --> DONE(["END"])
+    ESC -->|"review-worthy call"| RV["supervisor_review<br/>pending_review"]
+    ESC -->|"clean call"| PER["persist — processed"]
+    RV --> DONE(["END"])
+    PER --> DONE
     PB --> DONE
     FAIL --> DONE
     NS --> DONE
@@ -175,6 +190,9 @@ flowchart TD
 - `transcribe → failed`: whisper error / empty transcript.
 - `transcribe → no_speech`: nothing speech-like remained after cleanup; the call is persisted as `no_speech`
   without raising (no LLM agents run).
+- `escalate → supervisor_review`: compliance dimension < 40, critical compliance flag, or critical
+  escalation priority — the call is persisted as `pending_review` with a `review_reason`.
+- `escalate → persist`: everything else — the call is persisted as `processed`.
 - Every other step: on LLM failure the agent falls back to a neutral default and the pipeline
   continues — the saved record still completes.
 
@@ -237,7 +255,7 @@ and invalid JSON degrades to a neutral default rather than crashing the pipeline
 
 `calls` (1:N `segments`), `audit_log`, `transcription_cache` — see `src/database/models.py`.
 `ensure_schema()` idempotently upgrades older DBs (adds `qa_dimensions`, `guard_reasons`,
-creates the audit/cache tables and triggers).
+the five `review_*` columns and `reviewed_at`, creates the audit/cache tables and triggers).
 
 ```mermaid
 erDiagram
@@ -245,7 +263,7 @@ erDiagram
     CALLS {
         string id PK
         datetime created_at
-        string status
+        string status "processed | blocked | failed | no_speech | pending_review"
         string transcript
         float quality_score
         json qa_dimensions
@@ -253,6 +271,11 @@ erDiagram
         json chain_used
         json chain_attempts
         string report_path
+        string review_status "pending | approved | overridden | dismissed"
+        string review_reason "critical flag | compliance < 40 | critical priority"
+        string reviewer
+        string decision
+        datetime reviewed_at
     }
     SEGMENTS {
         int id PK
@@ -305,32 +328,29 @@ SQL level (`RAISE(ABORT)` triggers + ORM listeners), so the trail cannot be rewr
 
 ## Page 11 — Tests & evidence
 
-**Run:** `pytest` → **140 passed** (119 unit + 16 security + 5 integration)
-`ruff check src tests` → clean · `ruff format --check src tests` → clean
+**Run:** `pytest` → **217 passed** (187 unit + 16 security + 14 integration)
+`ruff check src tests` → clean · `ruff format --check src tests` → clean · coverage 94% on `src/`
 
 | File | Tests | What it covers |
 |---|---|---|
 | `tests/unit/test_audit.py` | 10 | Append-only enforcement (ORM + raw SQL), hash chain + tamper detection, PII redaction in detail, old-schema upgrade, JSON export |
 | `tests/integration/test_audit_events.py` | 2 | Full run records all audit events + `llm attempt` rows + `verify_chain()` ok; blocked run also records `persisted` + chain ok |
 | `tests/security/` | 16 | Adversarial corpus, PII never reaches the LLM, classifier edge cases |
-| `tests/unit/` | 136 | Agents, config, DB, reports, guard, LLM chain, workflow nodes, audio/transcription, diarization, cleanup, S4/S5 static checks |
-| `tests/integration/` | 3 | End-to-end pipeline with mocked providers |
+| `tests/unit/` | 187 | Agents, config, DB, reports, guard, LLM chain, workflow nodes, retry/backoff, supervisor review, audio/transcription, diarization, cleanup, UI handler paths, S4/S5 static checks |
+| `tests/integration/` | 14 | End-to-end pipeline, audit events, supervisor-review routing, node-failure isolation |
 
 **Unit vs integration vs security**
-- Unit: agent prompts/outputs, DB round-trip, guard rules, report content, app.py thinness, Dockerfile contents — all with mocked LLM/Whisper.
+- Unit: agent prompts/outputs, DB round-trip, guard rules, report content, retry/backoff scheduling, review-queue handlers, app.py thinness, Dockerfile contents — all with mocked LLM/Whisper.
 - Integration: full pipeline with mocked providers — the workflow runs end to end, in a temp `Settings`/DB, and `verify_chain()` confirms the audit trail is intact.
 - Security: the adversarial corpus (injection, shell-like, PII), the "PII never reaches the LLM" test, classifier edge cases.
 
 **CI:** `.github/workflows/ci.yml` runs ruff check, ruff format --check and pytest on Python 3.11.
 
-**Commits:** S1 `1c10e4c` → S2 `d0425af` → S3 `afadbe8` → S4 `58c900b` (Docker + docs) → S5 (audio/transcription hardening). S4/S5 are local — see the push note in `CLINE_INBOX.md`.
+**Commits:** S1 `1c10e4c` → S2 `d0425af` → S3 `afadbe8` → S4 `58c900b` (Docker + docs) → S5 `07232d0` (audio hardening) → S6 (retry + supervisor review). S4/S5/S6 are local — see the push note in `CLINE_INBOX.md`.
 
 ## Page 12 — Conclusion & future work
 
-**Delivered:** a local-first pipeline that transcribes, triages, scores, summarizes and
-routes calls — with a rule-based security gate, an append-only audit log, a transcription
-cache, offline PDF + JSON reports, and a Gradio UI behind a CAPTCHA gate. 157 tests green,
-ruff clean, one commit per milestone.
+**Delivered:** a local-first pipeline that transcribes, triages, scores, summarizes and routes calls — with a rule-based security gate, an append-only audit log, a transcription cache, offline PDF + JSON reports, retry with exponential backoff, a supervisor review queue, and a Gradio UI behind a CAPTCHA gate. 217 tests green, ruff clean, one commit per milestone.
 
 **Known limitations**
 - The security gate is rule-based — a better-tuned classifier and a human reviewer are needed
@@ -339,7 +359,8 @@ ruff clean, one commit per milestone.
 - The transcription cache keys on sha256 + model size + language + decode-settings version (not content semantics).
 - Timestamped word-level transcription is a heuristic (beam 1) — it is not a diarization service.
 - The QA formula is weighted-mean of five dimensions, not a calibrated model.
+- The supervisor review queue is a SQLite-backed view — no notifications, no SLAs; a production triage system would need queueing/routing.
 
 **Next steps**
-- S6: supervisor-review route, retry with exponential backoff.
-- S7: documentation sync and final verification.
+- M6: export review decisions to a reporting store / Slack-style notification (out of scope for this milestone).
+- M7: per-provider circuit breaker + health metrics surfaced in the UI (interesting but not required by the brief).

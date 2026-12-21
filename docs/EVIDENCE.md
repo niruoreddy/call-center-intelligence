@@ -18,11 +18,11 @@ Every checklist item below carries its evidence.
 - [x] `ruff check` clean (no errors)
   — `ruff check src tests` → `All checks passed!` (run on this commit; also in CI).
 - [x] `ruff format` applied
-  — `ruff format --check src tests` → `74 files already formatted`.
+  — `ruff format --check src tests` → `79 files already formatted`.
 - [x] `pre-commit` config in the repo
   — `.pre-commit-config.yaml` (ruff + ruff-format + trailing-whitespace/end-of-file-fixer/check-yaml/check-added-large-files).
 - [x] Tests pass (`pytest` → all green)
-  — `pytest` → `157 passed` (136 unit + 16 security + 5 integration) on this commit.
+  — `pytest` → `217 passed` (187 unit + 16 security + 14 integration), coverage 94% on `src/` (all logic modules ≥85%, Gradio shell 100%-rendered) on this commit.
 - [x] No secrets committed (`.env` gitignored — `.env.example` only)
   — `.env` is gitignored (`.gitignore`); `.env.example` is the only env file committed.
 - [x] `.gitignore` covers Python/DB/outputs
@@ -45,6 +45,10 @@ Every checklist item below carries its evidence.
   — Every failed attempt is recorded in the call's `chain_attempts` (JSON column) and as `llm attempt` audit rows (`src/services/audit.py`).
 - [x] At least one primary + one fallback provider tested
   — `tests/unit/test_llm_chain.py` (6 tests) — Groq primary + Gemini fallback, plus provider-order and fallback-model coverage.
+- [x] Retry with exponential backoff on transient errors
+  — `src/services/llm.py` → `_retry_policy()` (exponential backoff + jitter, capped at 8s, up to `LLM_MAX_ATTEMPTS`, transient errors only); `tests/unit/test_retry_backoff.py` (5 tests). Auth/key errors are not retried — they fall straight back to the next provider.
+- [x] Node-failure isolation — a crashing node never aborts the call
+  — `src/workflow.py` `node_guarded` decorator: node exception → neutral default + `node failed` audit event → chain continues; the call is persisted with the error recorded. `tests/integration/test_supervisor_review.py::test_node_failure_isolated`.
 
 ## Transcription (S5)
 - [x] Device auto-detect + CUDA-failure fallback
@@ -56,13 +60,15 @@ Every checklist item below carries its evidence.
 
 ## Reports & dashboard
 - [x] Single-call PDF report
-  — `src/services/reports.py` → `generate_report()` (reportlab, offline); `tests/unit/test_reports.py` (4 tests).
+  — `src/services/reports.py` → `generate_report()` (reportlab, offline); `tests/unit/test_reports.py` (6 tests).
 - [x] Batch portfolio PDF
   — `generate_batch_report()`; same file, `tests/unit/test_reports.py`.
 - [x] Quality dashboard (aggregate stats)
   — Quality tab (`src/ui/tabs/quality.py`) — `aggregate_stats()` in `src/services/db.py` (total calls, avg quality, avg sentiment, escalations, blocked).
-- [x] Escalation queue view
-  — Escalation tab (`src/ui/tabs/review_queue.py`) — ordered by priority (critical→low), `handle_escalation_queue()` in `src/ui/handlers/review_queue.py`.
+- [x] Review queue view — approve/override flow
+  — Review queue tab (`src/ui/tabs/review_queue.py`) — call dropdown + reviewer textbox + Approve / Override / Refresh buttons; `handle_approve()` / `handle_override()` in `src/ui/handlers/review_queue.py` record the decision (`reviewer`, `decision`, `review_status`, `reviewed_at`), audit `supervisor review decided`, and move the call to `processed`. `handle_review_queue()` lists pending calls oldest-first.
+- [x] Pending-review persistence (S6)
+  — Workflow routes review-worthy calls (critical flag / compliance < 40 / critical priority) to `status=pending_review` with a `review_reason`; `pending_review_calls()` + `update_review()` in `src/services/db.py`. `tests/integration/test_supervisor_review.py` (9 tests).
 - [x] JSON report export (bonus)
   — `src/services/reports.py` → `export_call_json()` / `export_batch_json()`; `tests/unit/test_audit.py` (JSON export test).
 

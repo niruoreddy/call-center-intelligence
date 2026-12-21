@@ -22,7 +22,7 @@ the repo URL (off-camera)**.
 3. Click "Run analysis".
 4. Show the result panel: intent, sentiment, quality, summary, escalation.
 5. Show the PDF report that downloads.
-6. Show the history tab + escalation queue.
+6. Show the history tab + the Review queue tab (approve/override a pending call).
 
 ### 7:30–11:00 — Security & guardrails
 - Show a benign call → processed.
@@ -31,7 +31,7 @@ the repo URL (off-camera)**.
 - Show the attack corpus test (`pytest tests/security`).
 
 ### 11:00–14:00 — Tests & evidence
-- `pytest` run output (110 passing).
+- `pytest` run output (217 passing).
 - Show the ruff/pre-commit/type-checking output.
 - Briefly describe CI (what you'd wire in).
 

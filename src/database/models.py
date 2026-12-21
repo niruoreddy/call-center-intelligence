@@ -54,6 +54,11 @@ class Call(Base):
     llm_error_detail = mapped_column(Text, default="")
     notes = mapped_column(JSON, default=list)
     report_path = mapped_column(String(512), default="")
+    review_status = mapped_column(String(32), default="", nullable=False)
+    review_reason = mapped_column(Text, default="", nullable=False)
+    reviewer = mapped_column(String(64), default="", nullable=False)
+    decision = mapped_column(String(32), default="", nullable=False)
+    reviewed_at = mapped_column(DateTime, default=None, nullable=True)
     segments = relationship("Segment", back_populates="call", cascade="all, delete-orphan")
 
 

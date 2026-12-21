@@ -43,6 +43,8 @@ class Settings:
     groq_fallback_model: str = "llama-3.3-70b-versatile"
     whisper_model: str = "base"
     whisper_device: str = "auto"
+    llm_max_attempts: int = 3
+    llm_backoff_base: float = 1.0
     demo_audio_path: str = ""
     captcha_enabled: bool = True
     project_root: Path = PROJECT_ROOT
@@ -112,6 +114,8 @@ def load_settings() -> Settings:
         groq_fallback_model=os.environ.get("GROQ_FALLBACK_MODEL", "llama-3.3-70b-versatile"),
         whisper_model=os.environ.get("WHISPER_MODEL", "base"),
         whisper_device=os.environ.get("WHISPER_DEVICE", "auto"),
+        llm_max_attempts=int(os.environ.get("LLM_MAX_ATTEMPTS", "3")),
+        llm_backoff_base=float(os.environ.get("LLM_BACKOFF_BASE", "1.0")),
         demo_audio_path=os.environ.get("DEMO_AUDIO_PATH", ""),
         captcha_enabled=os.environ.get("CAPTCHA_ENABLED", "true").lower() in {"1", "true", "yes", "on"},
     )

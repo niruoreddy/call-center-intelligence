@@ -225,6 +225,16 @@ def test_escalation_reacts_to_low_overall(test_settings, tmp_path, monkeypatch):
     )
 
     result = workflow.run_pipeline(str(wav), settings=test_settings)
-    assert result["status"] == "processed"
+    # S6: a compliance dimension below 40 routes the call to supervisor review
+    # instead of persisting it as processed — the low-overall safety net still
+    # forces escalation, but the call now waits for a human decision.
+    assert result["status"] == "pending_review"
     assert result["quality_score"] < 40
     assert result["escalate"] is True
+
+
+def test_compute_overall_neutral_for_missing_or_invalid():
+    # Missing and invalid dimensions contribute the neutral 50, not 0.
+    scores = {"professionalism": 100, "empathy": "junk", "problem_resolution": None}
+    total = 0.15 * 100 + 0.20 * 50 + 0.30 * 50 + 0.20 * 50 + 0.15 * 50
+    assert compute_overall(scores) == round(total, 1)

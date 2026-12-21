@@ -4,7 +4,7 @@
 
 The system is a **pipeline of LLM-backed agents orchestrated by LangGraph**, with a
 deterministic security gate in front of every paid/expensive call. It is designed for
-100+ tests, offline-friendly defaults, and a local-first UX.
+200+ tests, offline-friendly defaults, and a local-first UX.
 
 ## Layers
 
@@ -38,10 +38,26 @@ The chain tries the **primary provider** with the **primary model**; on failure 
 retries with the **fallback model**, then walks down the configured chain. Each failure
 is recorded in `chain_attempts`.
 
+**Retry with backoff** — transient errors (HTTP 429 / 5xx, `rate limit` / `timeout` /
+`overloaded` phrasing) are retried with **exponential backoff + jitter**
+(`wait_combine(wait_exponential(min=1.0s, max=8.0s, multiplier=LLM_BACKOFF_BASE), wait_random(0, 0.5s))`),
+up to `LLM_MAX_ATTEMPTS` (default 3) attempts per provider call. Permanent errors
+(auth / bad key) are not retried — they fall straight back to the next provider.
+Every step is wrapped so a chain failure never aborts the pipeline: the node degrades
+to a neutral default and the error is stored with the call.
+
 ### 4. Persistence (services/db + database/models)
 SQLite via SQLAlchemy 2.0. `calls` (1:N `segments`, with `speaker`), `audit_log` (append-only),
 `transcription_cache` (composite key `sha256|model_size|language|decode-settings version`). The workflow persists
-the call on success (`processed`), block (`blocked`), failure (`failed`) or no speech (`no_speech`).
+the call on success (`processed`), block (`blocked`), failure (`failed`), no speech (`no_speech`) or when the
+call needs a human decision (`pending_review`).
+
+Calls awaiting a supervisor carry `status=pending_review`, `review_status=pending`, a `review_reason`
+(`critical flag` / `compliance < 40` / `critical priority`), plus the five review fields
+(`review_status`, `review_reason`, `reviewer`, `decision`, `reviewed_at`) that a decision
+populates. The Review queue tab reads pending calls oldest-first and applies
+**approve** (`approved` + `processed`) or **override** (`overridden` + `processed`);
+both re-check that the call is still pending, write an audit event, and return the updated record.
 
 ### 5. Reporting (services/reports)
 Off-line PDF generation via reportlab.
@@ -50,7 +66,7 @@ Off-line PDF generation via reportlab.
 
 ### 6. UI (ui/app.py)
 Gradio Blocks with a CAPTCHA gate (`services/captcha`) and 7 tabs:
-Analyze · Transcription · Quality · Transcript · History · Escalation · Reports.
+Analyze · Transcription · Quality · Transcript · History · Review queue · Reports.
 
 ## Graph (src/workflow.py)
 
@@ -64,18 +80,26 @@ blocked         proceed
  ▼               ▼
 persist_blocked → transcribe
                     │
-          ┌─────────┴──────────┐
-          │                    │
-        blocked              failed
-          │                    │
-          ▼                    ▼
-      persist_blocked        failed
-          │                    │
-          ▼                    ▼
-       END                   END
+          ┌─────────┼─────────┐
+          │         │         │
+     blocked    no_speech    failed
+          │         │         │
+          ▼         ▼         ▼
+  persist_blocked  END       END
+          │
+          ▼
+       END
 
-       proceed → intent → sentiment → quality → summarize → escalate → persist → END
+       proceed → intent → sentiment → quality → summarize → escalate →┬─ review → supervisor_review ─┴─ END
+                                                                      └─ clean → persist ─┴─ END
 ```
+
+The escalation step routes the call one of two ways:
+
+- **Supervisor review** — `pending_review` with a reason: the call has a `compliance`
+  dimension < 40, an escalation with `priority=critical`, or a compliance flag with
+  severity `critical`.
+- **Persist** — `processed` on everything else.
 
 ## Security model
 - **PII redaction** — deterministic regexes for credit cards, SSNs, emails, phones,

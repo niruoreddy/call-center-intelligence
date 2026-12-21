@@ -294,6 +294,22 @@ def test_clean_transcript_collapses_whitespace():
 
 def test_clean_transcript_returns_empty_when_nothing_speech_like_remains():
     assert clean_transcript([{"start": 0.0, "end": 0.5, "text": "[BLANK_AUDIO]"}]) == []
+
+
+def test_clean_transcript_handles_object_segments():
+    """Segments passed as objects (with .text/.start/.end) are cleaned too."""
+
+    class FakeSegment:
+        def __init__(self, start, end, text):
+            self.start = start
+            self.end = end
+            self.text = text
+
+    out = clean_transcript([FakeSegment(0.0, 1.0, "[BLANK_AUDIO] hello"), FakeSegment(1.0, 2.0, "")])
+    assert [s["text"] for s in out] == ["hello"]
+    assert out[0]["start"] == 0.0
+    assert out[0]["end"] == 1.0
+
     assert clean_transcript([]) == []
 
 
