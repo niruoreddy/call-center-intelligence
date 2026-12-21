@@ -15,8 +15,16 @@ deterministic security gate in front of every paid/expensive call. It is designe
 - If `high` severity: **blocked** — no LLM is called and no PII-bearing text leaves the process.
 
 ### 2. Transcription (agents/transcription + utils/audio)
-- faster-whisper (offline), beam=5, VAD filter.
-- Returns text + `segments` (start/end/text) + language + confidence.
+- faster-whisper (offline), beam=1, `condition_on_previous_text=False`, `word_timestamps=True`, `vad_filter=True`.
+- Device selection (`whisper_device`, default `auto`): CUDA `float16` when `ctranslate2` reports a GPU, else CPU
+  `int8`. A CUDA load failure falls back to CPU `int8` and logs a warning. Each model loads once per (size, device).
+- Returns text + `segments` (start/end/text/words/speaker) + language + confidence.
+- `clean_transcript()` (utils/transcript_clean) strips `[BLANK_AUDIO]`/`[ Silence ]`/`[Music]`/`(music)` tags, drops
+  empty segments and collapses 3+ identical consecutive segments; nothing left → the call is marked `no_speech`
+  (persisted without raising).
+- `label_speakers()` (utils/diarize) assigns `speaker` ∈ {"Agent", "Customer"} on deterministic rules (pause > 0.7 s
+  or a cue-word change starts a turn; greeting cues early → Agent; turns then alternate). This is a heuristic, NOT
+  acoustic diarization — no pyannote, no acoustic model.
 
 ### 3. LLM triage chain (agents/* + services/llm.py)
 Five sequential agents, each prompting the **multi-provider fallback chain**:
@@ -31,8 +39,9 @@ retries with the **fallback model**, then walks down the configured chain. Each 
 is recorded in `chain_attempts`.
 
 ### 4. Persistence (services/db + database/models)
-SQLite via SQLAlchemy 2.0. `calls` (1:N `segments`). The workflow persists the call
-on success (`processed`), block (`blocked`), or failure (`failed`).
+SQLite via SQLAlchemy 2.0. `calls` (1:N `segments`, with `speaker`), `audit_log` (append-only),
+`transcription_cache` (composite key `sha256|model_size|language|decode-settings version`). The workflow persists
+the call on success (`processed`), block (`blocked`), failure (`failed`) or no speech (`no_speech`).
 
 ### 5. Reporting (services/reports)
 Off-line PDF generation via reportlab.
@@ -86,6 +95,8 @@ Audio path → validation → guard → transcription → LLM agents → persist
 All LLM calls are wrapped so provider failures degrade gracefully, never crash the pipeline.
 
 ## Known limitations
+- Speaker labelling is a deterministic heuristic (cue words + pauses), not acoustic diarization — treat Agent/Customer
+  labels as indicative only.
 - PII redaction is best-effort rules; production DLP should plug in a dedicated service.
 - Transcription of non-WAV audio is best-effort (ffmpeg conversion).
 - The CAPTCHA gate is human-verification only, not a cryptographic challenge.

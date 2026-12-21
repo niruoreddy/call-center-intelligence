@@ -49,7 +49,7 @@ The three problems it solves:
 ## Page 3 — Goals & non-goals
 
 **In scope**
-- Transcription (offline, faster-whisper) with language detection and timestamped segments.
+- Transcription (offline, faster-whisper) with language detection and timestamped segments; words (start/end/word/probability) per segment; agent/customer speaker labelling (heuristic — see below).
 - Security gate: PII redaction (credit card, SSN, email, phone, IPv4, API key),
   adversarial scanner, adversarial/prompt-injection blocking before any LLM call.
 - Multi-provider LLM triage: Intent → Sentiment → Quality → Summarize → Escalate.
@@ -63,6 +63,18 @@ The three problems it solves:
 - Production DLP — the redaction is a rules-based best effort, not a compliant DLP system.
 - Real-time streaming (single-file upload, not PCM streams).
 
+**Transcription hardening (S5):** decode runs at `beam_size=1` with
+`condition_on_previous_text=False`, `word_timestamps=True` and `vad_filter=True`. The device is selected at
+startup (`whisper_device`, default `auto`: CUDA `float16` when `ctranslate2` reports a GPU, otherwise CPU `int8`),
+and a CUDA load failure falls back to CPU `int8` with a logged warning. Each model is loaded once per
+(size, device). The cache key is `sha256(audio) | model_size | language | decode-settings version` — on a hit the
+model is never constructed and the stored redacted transcript is reused (audit event + `hits` incremented).
+Blank/silence segments are stripped, empty segments dropped and repetition loops collapsed
+(`clean_transcript`); if nothing speech-like remains the call is marked `no_speech` and persisted without raising.
+Speaker labelling (`label_speakers`) is a **deterministic heuristic** — turn splitting on >0.7 s pauses and greeting
+cues ("thank you for calling", "how can I help", "my name is", "this is … speaking"), turns then alternate. It is **not
+acoustic diarization** and does not replace pyannote or any speaker-separation service.
+
 ## Page 4 — Requirements
 
 **Functional requirements (F1–F10)**
@@ -72,7 +84,7 @@ The three problems it solves:
 | F1 | Upload audio → validate format/size/duration (≤25 MB, ≤600 s) | `src/utils/audio.py` |
 | F2 | Redact PII before any LLM call; never send raw values to a provider | `src/security/guard.py` |
 | F3 | Block high-severity adversarial input before any LLM call | `src/workflow.py`, `src/security/guard.py` |
-| F4 | Transcribe offline (faster-whisper, VAD filter, beam 5) | `src/agents/transcription.py` |
+| F4 | Transcribe offline (faster-whisper: beam 1, word timestamps, VAD filter, CUDA auto-detect with CPU int8 fallback) | `src/agents/transcription.py` |
 | F5 | Intent classification with sub-category + confidence | `src/agents/intent.py` |
 | F6 | Sentiment scoring (positive/neutral/negative + score) | `src/agents/sentiment.py` |
 | F7 | Quality scoring — 5 dimensions, weighted, 0–100 | `src/agents/quality.py`, `src/agents/dimensions.py` |
@@ -94,7 +106,7 @@ The three problems it solves:
 |---|---|---|
 | Orchestration | **LangGraph** | Explicit graph with conditional routes — the pipeline is readable as a diagram, not as "one long function". Plain LangChain chains cannot show the block/persist/failed routes cleanly. |
 | LLM access | **LangChain multi-provider** | One `run_chain()` call works across Groq, Gemini and OpenAI with a common JSON-parsing path; models are swapped by config, not by code. |
-| Speech to text | **faster-whisper** | Offline, no API key, free per call, beam search + VAD filter, local `base` model — the alternative (AssemblyAI/Whisper API) would ship audio to a third party. |
+| Speech to text | **faster-whisper** | Offline, no API key, free per call, beam 1 + VAD filter + word timestamps, CUDA auto-detect with CPU int8 fallback, local `base` model — the alternative (AssemblyAI/Whisper API) would ship audio to a third party. |
 | Models/validation | **Pydantic v2** | Every agent output is a validated dataclass; malformed LLM JSON is handled, not crashed on. |
 | Persistence | **SQLite via SQLAlchemy 2.0** | Single-file DB, no server to run, works on any laptop; the schema upgrades are idempotent (`ensure_schema()`). |
 | UI | **Gradio** | Fastest path to a working local UI with queueing; tabs are plain blocks, not a JS app. |
@@ -132,8 +144,9 @@ flowchart LR
     CHAIN -.-> OPENAI["OpenAI (fallback)"]
 ```
 
-The pipeline is a single graph with three exits: **processed**, **blocked** (security gate) and
-**failed** (transcription/error). Every step is conditional.
+The pipeline is a single graph with **four exits**: **processed**, **blocked** (security gate),
+**failed** (transcription/error) and **no_speech** (nothing speech-like left in the audio).
+Every step is conditional.
 
 ```mermaid
 flowchart TD
@@ -142,6 +155,7 @@ flowchart TD
     INTAKE -->|"ok"| TR["transcribe<br/>faster-whisper + guard the transcript"]
     TR -->|"high severity in transcript"| PB
     TR -->|"transcription error"| FAIL["failed<br/>persist failed call"]
+    TR -->|"no speech detected"| NS["no_speech<br/>persist no-speech call"]
     TR -->|"ok"| INT["intent"]
     INT --> SEN["sentiment"]
     SEN --> QUA["quality"]
@@ -151,6 +165,7 @@ flowchart TD
     PER --> DONE(["END"])
     PB --> DONE
     FAIL --> DONE
+    NS --> DONE
 ```
 
 **Conditional routes**
@@ -158,6 +173,8 @@ flowchart TD
   on the path text at intake).
 - `transcribe → persist_blocked`: high-severity adversarial content found in the actual transcript.
 - `transcribe → failed`: whisper error / empty transcript.
+- `transcribe → no_speech`: nothing speech-like remained after cleanup; the call is persisted as `no_speech`
+  without raising (no LLM agents run).
 - Every other step: on LLM failure the agent falls back to a neutral default and the pipeline
   continues — the saved record still completes.
 
@@ -244,6 +261,7 @@ erDiagram
         float start_sec
         float end_sec
         text text
+        string speaker "Agent | Customer"
     }
     AUDIT_LOG {
         int id PK
@@ -257,7 +275,9 @@ erDiagram
         string hash
     }
     TRANSCRIPTION_CACHE {
-        string audio_sha256 PK
+        string cache_key PK "sha256|model_size|language|decode-settings version"
+        string audio_sha256
+        string decode_settings_version
         string model_size
         string language
         text text "redacted"
@@ -293,7 +313,7 @@ SQL level (`RAISE(ABORT)` triggers + ORM listeners), so the trail cannot be rewr
 | `tests/unit/test_audit.py` | 10 | Append-only enforcement (ORM + raw SQL), hash chain + tamper detection, PII redaction in detail, old-schema upgrade, JSON export |
 | `tests/integration/test_audit_events.py` | 2 | Full run records all audit events + `llm attempt` rows + `verify_chain()` ok; blocked run also records `persisted` + chain ok |
 | `tests/security/` | 16 | Adversarial corpus, PII never reaches the LLM, classifier edge cases |
-| `tests/unit/` | 119 | Agents, config, DB, reports, guard, LLM chain, workflow nodes, S4 static checks |
+| `tests/unit/` | 136 | Agents, config, DB, reports, guard, LLM chain, workflow nodes, audio/transcription, diarization, cleanup, S4/S5 static checks |
 | `tests/integration/` | 3 | End-to-end pipeline with mocked providers |
 
 **Unit vs integration vs security**
@@ -303,23 +323,23 @@ SQL level (`RAISE(ABORT)` triggers + ORM listeners), so the trail cannot be rewr
 
 **CI:** `.github/workflows/ci.yml` runs ruff check, ruff format --check and pytest on Python 3.11.
 
-**Commits:** S1 `1c10e4c` → S2 `d0425af` → S3 `afadbe8` (this report's S4), all pushed to `rubric-95`.
+**Commits:** S1 `1c10e4c` → S2 `d0425af` → S3 `afadbe8` → S4 `58c900b` (Docker + docs) → S5 (audio/transcription hardening). S4/S5 are local — see the push note in `CLINE_INBOX.md`.
 
 ## Page 12 — Conclusion & future work
 
 **Delivered:** a local-first pipeline that transcribes, triages, scores, summarizes and
 routes calls — with a rule-based security gate, an append-only audit log, a transcription
-cache, offline PDF + JSON reports, and a Gradio UI behind a CAPTCHA gate. 140 tests green,
+cache, offline PDF + JSON reports, and a Gradio UI behind a CAPTCHA gate. 157 tests green,
 ruff clean, one commit per milestone.
 
 **Known limitations**
 - The security gate is rule-based — a better-tuned classifier and a human reviewer are needed
   for production privacy.
 - faster-whisper `base` is fast but not the best quality; large models are out of the box.
-- The transcription cache keys on audio hash, not on content semantics.
+- The transcription cache keys on sha256 + model size + language + decode-settings version (not content semantics).
+- Timestamped word-level transcription is a heuristic (beam 1) — it is not a diarization service.
 - The QA formula is weighted-mean of five dimensions, not a calibrated model.
 
 **Next steps**
-- S5: audio device handling (auto CUDA), model caching per (size, device).
-- S6: diarization + transcript cleaning.
-- S7: Docker + CI polish, README badge, final evidence.
+- S6: supervisor-review route, retry with exponential backoff.
+- S7: documentation sync and final verification.

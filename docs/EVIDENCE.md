@@ -18,11 +18,11 @@ Every checklist item below carries its evidence.
 - [x] `ruff check` clean (no errors)
   — `ruff check src tests` → `All checks passed!` (run on this commit; also in CI).
 - [x] `ruff format` applied
-  — `ruff format --check src tests` → `70 files already formatted`.
+  — `ruff format --check src tests` → `74 files already formatted`.
 - [x] `pre-commit` config in the repo
   — `.pre-commit-config.yaml` (ruff + ruff-format + trailing-whitespace/end-of-file-fixer/check-yaml/check-added-large-files).
 - [x] Tests pass (`pytest` → all green)
-  — `pytest` → `140 passed` (119 unit + 16 security + 5 integration) on this commit.
+  — `pytest` → `157 passed` (136 unit + 16 security + 5 integration) on this commit.
 - [x] No secrets committed (`.env` gitignored — `.env.example` only)
   — `.env` is gitignored (`.gitignore`); `.env.example` is the only env file committed.
 - [x] `.gitignore` covers Python/DB/outputs
@@ -45,6 +45,14 @@ Every checklist item below carries its evidence.
   — Every failed attempt is recorded in the call's `chain_attempts` (JSON column) and as `llm attempt` audit rows (`src/services/audit.py`).
 - [x] At least one primary + one fallback provider tested
   — `tests/unit/test_llm_chain.py` (6 tests) — Groq primary + Gemini fallback, plus provider-order and fallback-model coverage.
+
+## Transcription (S5)
+- [x] Device auto-detect + CUDA-failure fallback
+  — `src/utils/audio.py` → `resolve_device()` (auto → CUDA `float16` when ctranslate2 reports a GPU, else CPU `int8`); `test_cuda_load_failure_falls_back_to_cpu`.
+- [x] Audio cache skipping model construction on hit
+  — `transcription_cache` keyed by `sha256|model_size|language|decode-settings version`; `test_cache_hit_skips_model_load` proves the model class is never constructed on a hit.
+- [x] Speaker labelling (heuristic, not acoustic diarization)
+  — `src/utils/diarize.py` `label_speakers()`; documented as a heuristic in the REPORT/ARCHITECTURE docs; `test_label_speakers_two_dialogues` + `test_label_speakers_alternates_after_last_cue_turn`.
 
 ## Reports & dashboard
 - [x] Single-call PDF report

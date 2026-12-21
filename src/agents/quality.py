@@ -72,8 +72,13 @@ def format_timed_transcript(transcript: str, segments: list | None) -> str:
             start = float(start or 0.0)
         except (TypeError, ValueError):
             start = 0.0
+        speaker = (seg.get("speaker", "") if isinstance(seg, dict) else getattr(seg, "speaker", "")) or ""
+        speaker = str(speaker).strip()
         if text:
-            lines.append(f"[{_fmt_mmss(start)}] {text}")
+            if speaker:
+                lines.append(f"[{_fmt_mmss(start)}] {speaker}: {text}")
+            else:
+                lines.append(f"[{_fmt_mmss(start)}] {text}")
     timed = "\n".join(lines)
     return timed or transcript
 

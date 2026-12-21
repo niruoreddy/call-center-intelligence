@@ -75,17 +75,22 @@ class AuditLog(Base):
 
 
 class TranscriptionCache(Base):
-    """Whisper cache: redacted transcript text keyed by audio sha256.
+    """Whisper cache: redacted transcript text keyed by the composite cache key.
 
-    Populated by transcribe_node and consulted there (and later by S5)
-    to skip re-transcribing identical audio. Only redacted text is ever stored.
+    The primary key is the composite cache key
+    ``audio_sha256 | model_size | language | decode_settings_version``
+    (the decode-settings version is a bumped constant that invalidates stale
+    cache entries when the decode settings change). The raw sha256 is kept as a
+    regular column for audit/debug. Only redacted text is ever stored.
     """
 
     __tablename__ = "transcription_cache"
 
-    audio_sha256 = mapped_column(String(64), primary_key=True)
+    cache_key = mapped_column(String(255), primary_key=True)
+    audio_sha256 = mapped_column(String(64), nullable=False, default="")
     model_size = mapped_column(String(32), default="base", nullable=False)
     language = mapped_column(String(16), default="en", nullable=False)
+    decode_settings_version = mapped_column(String(16), default="v1", nullable=False)
     text = mapped_column(Text, default="", nullable=False)
     segments = mapped_column(JSON, default=list, nullable=False)
     duration = mapped_column(Float, default=0.0, nullable=False)
@@ -104,4 +109,5 @@ class Segment(Base):
     start_sec = mapped_column(Float, default=0.0)
     end_sec = mapped_column(Float, default=0.0)
     text = mapped_column(Text, default="")
+    speaker = mapped_column(String(16), default="")
     call = relationship("Call", back_populates="segments")

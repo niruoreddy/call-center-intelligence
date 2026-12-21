@@ -43,12 +43,27 @@ def _redact_qa(payload):
     return out
 
 
+def _rebuild_transcription_cache_if_needed(engine) -> None:
+    """Drop a legacy transcription_cache (PK = raw audio_sha256, no cache_key)
+    and recreate it as the S5 composite-key table. The cache is disposable —
+    stale entries are never reused across decode-setting changes.
+    """
+    with engine.connect() as conn:
+        cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(transcription_cache)").fetchall()}
+    if cols and "cache_key" not in cols:
+        with engine.connect() as conn:
+            conn.exec_driver_sql("DROP TABLE transcription_cache")
+            conn.commit()
+        TranscriptionCache.__table__.create(engine)
+
+
 def ensure_schema(settings: Settings) -> None:
     """Create missing tables and add columns missing from an existing (old) DB.
 
     Idempotent. Safe to call on every startup; old `calls.db` files keep working.
     """
     engine = create_engine(f"sqlite:///{settings.db_path}", echo=False)
+    _rebuild_transcription_cache_if_needed(engine)
     Base.metadata.create_all(engine)
     with engine.connect() as conn:
         cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(calls)").fetchall()}
@@ -58,6 +73,9 @@ def ensure_schema(settings: Settings) -> None:
             conn.exec_driver_sql("ALTER TABLE calls ADD COLUMN qa_incomplete BOOLEAN DEFAULT 0")
         if "guard_reasons" not in cols:
             conn.exec_driver_sql("ALTER TABLE calls ADD COLUMN guard_reasons JSON DEFAULT '[]'")
+        seg_cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(segments)").fetchall()}
+        if seg_cols and "speaker" not in seg_cols:
+            conn.exec_driver_sql("ALTER TABLE segments ADD COLUMN speaker VARCHAR(16) DEFAULT ''")
         # Append-only triggers on audit_log (idempotent)
         conn.exec_driver_sql(
             "CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log "
@@ -129,9 +147,10 @@ def save_call(settings: Settings, state: dict, session: Session | None = None) -
             call.segments.append(
                 Segment(
                     idx=i,
-                    start_sec=float(seg.get("start", 0.0)),
-                    end_sec=float(seg.get("end", 0.0)),
+                    start_sec=float(seg.get("start", 0.0) or 0.0),
+                    end_sec=float(seg.get("end", 0.0) or 0.0),
                     text=_redacted(seg.get("text", "")),
+                    speaker=str(seg.get("speaker", "") or "")[:16],
                 )
             )
         sess.add(call)
@@ -197,7 +216,7 @@ def call_to_dict(call: Call) -> dict:
         "notes": call.notes or [],
         "report_path": call.report_path,
         "segments": [
-            {"idx": s.idx, "start": s.start_sec, "end": s.end_sec, "text": s.text}
+            {"idx": s.idx, "start": s.start_sec, "end": s.end_sec, "text": s.text, "speaker": s.speaker}
             for s in (call.segments or [])
         ],
     }
@@ -233,15 +252,38 @@ def aggregate_stats(settings: Settings) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Transcription cache (S3) — keyed by audio sha256, redacted text only.
+# Transcription cache — keyed by the composite cache key
+# ``audio_sha256 | model_size | language | decode_settings_version``.
+# Redacted text only; the raw sha256 is kept as a regular column.
 # ---------------------------------------------------------------------------
 
 
-def get_cached_transcription(settings: Settings, audio_sha256: str) -> dict | None:
-    """Return the cached transcription for this audio, or None."""
+def _redact_segment(seg) -> dict:
+    """Redact the text of one segment (keeping words/speaker/timestamps)."""
+    if not isinstance(seg, dict):
+        return {"start": 0.0, "end": 0.0, "text": _redacted(str(seg))}
+    out = {k: v for k, v in seg.items() if k != "text"}
+    out["text"] = _redacted(str(seg.get("text", "") or ""))
+    words = seg.get("words") or []
+    if words:
+        out["words"] = [
+            {
+                "start": float((w or {}).get("start", 0.0) or 0.0),
+                "end": float((w or {}).get("end", 0.0) or 0.0),
+                "word": _redacted(str((w or {}).get("word", "") or "")),
+                "probability": float((w or {}).get("probability", 0.0) or 0.0),
+            }
+            for w in words
+            if isinstance(w, dict)
+        ]
+    return out
+
+
+def get_cached_transcription(settings: Settings, cache_key: str) -> dict | None:
+    """Return the cached transcription for this composite key, or None."""
     _, SessionLocal = init_db(settings)
     with SessionLocal() as sess:
-        row = sess.get(TranscriptionCache, audio_sha256)
+        row = sess.get(TranscriptionCache, cache_key)
         if row is None:
             return None
         return {
@@ -252,11 +294,13 @@ def get_cached_transcription(settings: Settings, audio_sha256: str) -> dict | No
             "confidence": row.confidence,
             "model_size": row.model_size,
             "hits": row.hits,
+            "decode_settings_version": row.decode_settings_version,
         }
 
 
 def put_cached_transcription(
     settings: Settings,
+    cache_key: str,
     audio_sha256: str,
     model_size: str,
     text: str,
@@ -264,40 +308,34 @@ def put_cached_transcription(
     language: str = "en",
     duration: float = 0.0,
     confidence: float = 0.0,
+    decode_settings_version: str = "v1",
 ) -> None:
-    """Insert or refresh the cache entry. Redacted text only."""
+    """Insert or refresh the cache entry (redacted text only)."""
     _, SessionLocal = init_db(settings)
     with SessionLocal() as sess:
-        row = sess.get(TranscriptionCache, audio_sha256)
+        row = sess.get(TranscriptionCache, cache_key)
+        redacted_segments = [_redact_segment(s) for s in (segments or [])]
         if row is not None:
             row.hits = (row.hits or 0) + 1
             row.text = _redacted(text)
-            row.segments = [
-                {
-                    **(x if isinstance(x, dict) else {"start": 0.0, "end": 0.0, "text": str(x)}),
-                    "text": _redacted(str((x or {}).get("text", "") if isinstance(x, dict) else x)),
-                }
-                for x in (segments or [])
-            ]
+            row.segments = redacted_segments
             row.language = language
             row.duration = float(duration or 0.0)
             row.confidence = float(confidence or 0.0)
             row.model_size = model_size
+            row.audio_sha256 = audio_sha256 or row.audio_sha256
+            row.decode_settings_version = decode_settings_version
             sess.commit()
             return
         sess.add(
             TranscriptionCache(
+                cache_key=cache_key,
                 audio_sha256=audio_sha256,
                 model_size=model_size,
                 language=language,
+                decode_settings_version=decode_settings_version,
                 text=_redacted(text),
-                segments=[
-                    {
-                        **(x if isinstance(x, dict) else {"start": 0.0, "end": 0.0, "text": str(x)}),
-                        "text": _redacted((x or {}).get("text", "") if isinstance(x, dict) else str(x)),
-                    }
-                    for x in (segments or [])
-                ],
+                segments=redacted_segments,
                 duration=float(duration or 0.0),
                 confidence=float(confidence or 0.0),
                 created_at=_utcnow(),
@@ -307,11 +345,11 @@ def put_cached_transcription(
         sess.commit()
 
 
-def increment_cache_hits(settings: Settings, audio_sha256: str) -> int:
-    """Increment and return the hits counter for a cached audio."""
+def increment_cache_hits(settings: Settings, cache_key: str) -> int:
+    """Increment and return the hits counter for a cached transcription."""
     _, SessionLocal = init_db(settings)
     with SessionLocal() as sess:
-        row = sess.get(TranscriptionCache, audio_sha256)
+        row = sess.get(TranscriptionCache, cache_key)
         if row is None:
             return 0
         row.hits = (row.hits or 0) + 1

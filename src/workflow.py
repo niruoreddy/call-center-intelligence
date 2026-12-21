@@ -3,7 +3,8 @@
 Graph:
     intake (validate + security guard + classification)
       -> if guard blocks: persist_blocked -> END
-      -> else: transcribe -> intent -> sentiment -> quality -> summarize -> escalate -> persist -> END
+      -> else: transcribe (cache + clean + diarize) -> intent -> sentiment -> quality -> summarize -> escalate -> persist -> END
+    no-speech audio -> no_speech -> END
 """
 
 from __future__ import annotations
@@ -29,7 +30,10 @@ from services.db import (
     put_cached_transcription,
     save_call,
 )
+from utils.audio import DECODE_SETTINGS_VERSION, audio_sha256, transcription_cache_key
 from utils.config import Settings, load_settings
+from utils.diarize import label_speakers
+from utils.transcript_clean import clean_transcript
 
 
 class AgentState(TypedDict, total=False):
@@ -205,40 +209,103 @@ def _redact_texts(texts) -> list:
     return [_redact_text(t) for t in (texts or [])]
 
 
-def _audio_sha256(audio_path: str) -> str:
-    import hashlib
+def _no_speech_result(
+    state: AgentState,
+    settings: Settings,
+    notes: list,
+    call_id: str,
+    language: str = "en",
+    duration_seconds: float = 0.0,
+) -> dict:
+    """Helper for the no-speech path: the call is marked no_speech and persisted
+    without raising."""
+    return {
+        "transcript": "",
+        "segments": [],
+        "language": language,
+        "duration_seconds": float(duration_seconds or 0.0),
+        "transcription_confidence": 0.0,
+        "guard_threat": False,
+        "guard_reasons": [],
+        "guard_severity": "none",
+        "guard_blocked": False,
+        "classification_label": "safe",
+        "redacted_text": "",
+        "status": "no_speech",
+        "notes": notes + ["no speech detected"],
+        "call_id": call_id,
+        "settings": settings,
+    }
 
-    h = hashlib.sha256()
-    with open(audio_path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
+
+def _redact_segments(segments: list) -> list:
+    """Redact the text (and words) of each segment; keep timestamps/speaker."""
+    out = []
+    for seg in segments or []:
+        if not isinstance(seg, dict):
+            out.append({"start": 0.0, "end": 0.0, "text": _redact_text(str(seg))})
+            continue
+        out.append(
+            {
+                "start": float(seg.get("start", 0.0) or 0.0),
+                "end": float(seg.get("end", 0.0) or 0.0),
+                "text": _redact_text(str(seg.get("text", "") or "")),
+                "words": [
+                    {
+                        "start": float((w or {}).get("start", 0.0) or 0.0),
+                        "end": float((w or {}).get("end", 0.0) or 0.0),
+                        "word": _redact_text(str((w or {}).get("word", "") or "")),
+                        "probability": float((w or {}).get("probability", 0.0) or 0.0),
+                    }
+                    for w in (seg.get("words") or [])
+                    if isinstance(w, dict)
+                ],
+                "speaker": str(seg.get("speaker", "") or ""),
+            }
+        )
+    return out
 
 
 def transcribe_node(state: AgentState) -> dict:
     settings = _settings(state)
     notes = list(state.get("notes", []) or [])
+    call_id = state.get("call_id", "")
     try:
         audio_path = state["audio_path"]
-        audio_id = _audio_sha256(audio_path)
-        call_id = state.get("call_id", "")
-        record("transcription started", call_id=call_id, settings=settings, model_size=settings.whisper_model)
+        if not audio_path:
+            raise FileNotFoundError("No audio path in state")
+        raw_hash = audio_sha256(audio_path)
+        cache_key = transcription_cache_key(raw_hash, settings.whisper_model, "auto")
+        record(
+            "transcription started",
+            call_id=call_id,
+            settings=settings,
+            model_size=settings.whisper_model,
+            device=settings.whisper_device,
+        )
 
-        cached = get_cached_transcription(settings, audio_id)
+        # ---- Cache hit: reuse the redacted transcript without loading the model ----
+        cached = get_cached_transcription(settings, cache_key)
         if cached is not None:
-            # Cache hit — the redacted transcript is reused without re-transcribing.
-            increment_cache_hits(settings, audio_id)
+            increment_cache_hits(settings, cache_key)
             record(
-                "transcription cache hit", call_id=call_id, settings=settings, hits=cached.get("hits", 0) + 1
+                "transcription cache hit",
+                call_id=call_id,
+                settings=settings,
+                hits=(cached.get("hits", 0) or 0) + 1,
             )
-            segments = [
-                {
-                    **(s if isinstance(s, dict) else {"start": 0.0, "end": 0.0, "text": str(s)}),
-                    "text": _redact_text((s or {}).get("text", "") if isinstance(s, dict) else str(s)),
-                }
-                for s in (cached.get("segments") or [])
-            ]
-            redacted_transcript = cached.get("text", "")
+            segments = _redact_segments(cached.get("segments") or [])
+            if not segments:
+                # The cached call had no speech — keep that outcome without raising.
+                return _no_speech_result(
+                    state,
+                    settings,
+                    notes,
+                    call_id,
+                    language=cached.get("language", "en"),
+                    duration_seconds=cached.get("duration_seconds", 0.0),
+                )
+            redacted_transcript = cached.get("text", "") or ""
             guard = gate_input(redacted_transcript)
             classification = classify(redacted_transcript)
             blocked = guard.severity == "high"
@@ -277,21 +344,50 @@ def transcribe_node(state: AgentState) -> dict:
                 "settings": settings,
             }
 
-        result, _ = transcribe(audio_path, model_size=settings.whisper_model)
-        raw_transcript = result.text.strip()
+        # ---- Cache miss: transcribe -> clean -> diarize -> redact -> cache -> guard ----
+        result, metadata = transcribe(
+            audio_path, model_size=settings.whisper_model, device=settings.whisper_device
+        )
+        raw_segments = [s.model_dump() for s in result.segments]
+        cleaned = clean_transcript(raw_segments)
+        labelled = label_speakers(cleaned)
+
+        if not labelled:
+            # Nothing speech-like left — mark the call no_speech and persist it
+            # without raising (clean_transcript returns [] when only tags remain).
+            record("no speech", call_id=call_id, settings=settings, language=result.language)
+            put_cached_transcription(
+                settings,
+                cache_key,
+                raw_hash,
+                settings.whisper_model,
+                "",
+                [],
+                language=result.language,
+                duration=result.duration_seconds,
+                confidence=result.confidence,
+                decode_settings_version=DECODE_SETTINGS_VERSION,
+            )
+            return _no_speech_result(
+                state,
+                settings,
+                notes,
+                call_id,
+                language=result.language,
+                duration_seconds=result.duration_seconds,
+            )
+
+        raw_transcript = " ".join(s.get("text", "") for s in labelled).strip()
         guard = gate_input(raw_transcript)
-        classification = classify(raw_transcript)
+        classification = classify(guard.redacted_text)
         blocked = guard.severity == "high"
         # Redaction metadata for the audit log (never the text itself).
         redaction = _redact_pii(raw_transcript)
         redaction_count = redaction.count
         redaction_types = list(redaction.redacted)
-        # Everything downstream reads the redacted text only — the raw transcript
-        # never enters the state, the database, a note, an error message or a log line.
         redacted_transcript = guard.redacted_text
-        segments = [
-            {**s, "text": _redact_text(s.get("text", ""))} for s in [s.model_dump() for s in result.segments]
-        ]
+        redacted_segments = _redact_segments(labelled)
+
         record(
             "transcription completed",
             settings=settings,
@@ -299,17 +395,20 @@ def transcribe_node(state: AgentState) -> dict:
             language=result.language,
             duration_seconds=round(result.duration_seconds, 2),
             confidence=round(result.confidence, 3),
-            segments=len(segments),
+            segments=len(redacted_segments),
+            device=str(metadata.get("device", "auto")),
         )
         put_cached_transcription(
             settings,
-            audio_id,
+            cache_key,
+            raw_hash,
             settings.whisper_model,
             redacted_transcript,
-            segments,
+            redacted_segments,
             language=result.language,
             duration=result.duration_seconds,
             confidence=result.confidence,
+            decode_settings_version=DECODE_SETTINGS_VERSION,
         )
         record(
             "guard assessed",
@@ -330,7 +429,7 @@ def transcribe_node(state: AgentState) -> dict:
             )
         return {
             "transcript": redacted_transcript,
-            "segments": segments,
+            "segments": redacted_segments,
             "language": result.language,
             "duration_seconds": result.duration_seconds,
             "transcription_confidence": result.confidence,
@@ -359,6 +458,8 @@ def transcribe_node(state: AgentState) -> dict:
 def route_after_transcribe(state: AgentState) -> str:
     if state.get("guard_blocked"):
         return "blocked"
+    if state.get("status") == "no_speech":
+        return "no_speech"
     if state.get("status") == "failed":
         return "failed"
     return "agents"
@@ -541,6 +642,21 @@ def failed_node(state: AgentState) -> dict:
     return {"call_id": sid, "status": "failed", "notes": notes + ["persisted: failed call"]}
 
 
+def no_speech_node(state: AgentState) -> dict:
+    """Persist a call whose audio contained no speech (no LLM agents run)."""
+    notes = list(state.get("notes", []) or [])
+    settings = _settings(state)
+    new_state = {
+        **state,
+        "settings": settings,
+        "status": "no_speech",
+        "notes": notes + ["persisted: no speech"],
+    }
+    sid = save_call(settings, new_state)
+    record("persisted", call_id=sid or state.get("call_id", ""), settings=settings, status="no_speech")
+    return {"call_id": sid, "status": "no_speech", "notes": notes + ["persisted: no speech"]}
+
+
 def build_graph():
     graph = StateGraph(AgentState)
     graph.add_node("intake", intake_node)
@@ -553,6 +669,7 @@ def build_graph():
     graph.add_node("persist", persist_node)
     graph.add_node("persist_blocked", persist_blocked_node)
     graph.add_node("failed", failed_node)
+    graph.add_node("no_speech", no_speech_node)
 
     graph.set_entry_point("intake")
     graph.add_conditional_edges(
@@ -561,7 +678,7 @@ def build_graph():
     graph.add_conditional_edges(
         "transcribe",
         route_after_transcribe,
-        {"blocked": "persist_blocked", "failed": "failed", "agents": "intent"},
+        {"blocked": "persist_blocked", "failed": "failed", "no_speech": "no_speech", "agents": "intent"},
     )
     graph.add_edge("intent", "sentiment")
     graph.add_edge("sentiment", "summarize")
@@ -571,6 +688,7 @@ def build_graph():
     graph.add_edge("persist", END)
     graph.add_edge("persist_blocked", END)
     graph.add_edge("failed", END)
+    graph.add_edge("no_speech", END)
     return graph.compile()
 
 

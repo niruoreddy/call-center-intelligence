@@ -15,6 +15,25 @@ if str(SRC) not in sys.path:
 from utils.config import Settings  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _reset_whisper_model_cache():
+    """Clear the module-level Whisper model cache between tests so a fake model
+    constructed in one test never leaks into the next."""
+    try:
+        from utils.audio import _MODEL_CACHE
+
+        _MODEL_CACHE.clear()
+    except Exception:
+        pass
+    yield
+    try:
+        from utils.audio import _MODEL_CACHE
+
+        _MODEL_CACHE.clear()
+    except Exception:
+        pass
+
+
 @pytest.fixture()
 def test_settings(tmp_path):
     """Isolated settings with a temp data dir (no real DB / files)."""

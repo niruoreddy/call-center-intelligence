@@ -20,7 +20,14 @@ def fmt_time(ts):
 
 
 def status_emoji(status):
-    return {"processed": "✅", "blocked": "🛑", "failed": "❌", "pending": "⏳"}.get(status, "•")
+    return {
+        "processed": "✅",
+        "blocked": "🛑",
+        "failed": "❌",
+        "pending": "⏳",
+        "no_speech": "🔇",
+        "transcribed": "📝",
+    }.get(status, "•")
 
 
 def recent_call_choices(limit=25):

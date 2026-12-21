@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
-from agents.models import TranscriptionResult, TranscriptSegment
+from agents.models import TranscriptionResult, TranscriptSegment, Word
 from utils.audio import transcribe_audio
 
 
 def transcribe(
-    path: str, model_size: str = "base", language: str | None = None
+    path: str,
+    model_size: str = "base",
+    language: str | None = None,
+    device: str = "auto",
 ) -> tuple[TranscriptionResult, dict]:
-    raw = transcribe_audio(path, model_size=model_size, language=language)
+    raw = transcribe_audio(path, model_size=model_size, language=language, device=device)
     segments = [
-        TranscriptSegment(start=s["start"], end=s["end"], text=s["text"]) for s in raw.get("segments", [])
+        TranscriptSegment(
+            start=s["start"],
+            end=s["end"],
+            text=s["text"],
+            words=[Word(**w) for w in (s.get("words") or [])],
+            speaker=str(s.get("speaker", "") or ""),
+        )
+        for s in raw.get("segments", [])
     ]
     out = TranscriptionResult(
         text=raw.get("text", ""),
@@ -21,4 +31,4 @@ def transcribe(
         model_size=raw.get("model_size", model_size),
         confidence=raw.get("confidence", 0.0),
     )
-    return out, {"provider": "faster-whisper", "model_size": model_size}
+    return out, {"provider": "faster-whisper", "model_size": model_size, "device": raw.get("device", "auto")}

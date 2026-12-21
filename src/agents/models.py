@@ -8,10 +8,19 @@ from pydantic import BaseModel, Field
 
 
 # --- Transcription --------------------------------------------------------
+class Word(BaseModel):
+    start: float = 0.0
+    end: float = 0.0
+    word: str = ""
+    probability: float = 0.0
+
+
 class TranscriptSegment(BaseModel):
     start: float
     end: float
     text: str
+    words: list[Word] = Field(default_factory=list)
+    speaker: str = ""  # "Agent" | "Customer" | "" (unlabelled)
 
 
 class TranscriptionResult(BaseModel):

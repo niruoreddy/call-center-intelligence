@@ -4,6 +4,11 @@ from services.db import get_call
 from ui.handlers.shared import settings
 
 
+def _fmt_mmss(seconds):
+    s = max(0, int(float(seconds or 0.0)))
+    return f"{s // 60:02d}:{s % 60:02d}"
+
+
 def handle_playback(call_id):
     if not call_id:
         return "", "*Pick a call to view its transcript.*"
@@ -14,7 +19,10 @@ def handle_playback(call_id):
     segs = call.get("segments", []) or []
     seg_md = (
         "\n\n".join(
-            f"**[{s.get('start', 0):.1f}s–{s.get('end', 0):.1f}s]**  {s.get('text', '')}" for s in segs
+            f"**[{_fmt_mmss(s.get('start', 0.0))}–{_fmt_mmss(s.get('end', 0.0))}]**"
+            + (f"  **{s.get('speaker')}:**" if s.get("speaker") else "")
+            + f"  {s.get('text', '')}"
+            for s in segs
         )
         or "*No timestamps available.*"
     )

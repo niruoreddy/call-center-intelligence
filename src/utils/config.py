@@ -42,6 +42,7 @@ class Settings:
     gemini_fallback_model: str = "gemini-2.0-flash"
     groq_fallback_model: str = "llama-3.3-70b-versatile"
     whisper_model: str = "base"
+    whisper_device: str = "auto"
     demo_audio_path: str = ""
     captcha_enabled: bool = True
     project_root: Path = PROJECT_ROOT
@@ -110,6 +111,7 @@ def load_settings() -> Settings:
         gemini_fallback_model=os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-2.0-flash"),
         groq_fallback_model=os.environ.get("GROQ_FALLBACK_MODEL", "llama-3.3-70b-versatile"),
         whisper_model=os.environ.get("WHISPER_MODEL", "base"),
+        whisper_device=os.environ.get("WHISPER_DEVICE", "auto"),
         demo_audio_path=os.environ.get("DEMO_AUDIO_PATH", ""),
         captcha_enabled=os.environ.get("CAPTCHA_ENABLED", "true").lower() in {"1", "true", "yes", "on"},
     )
