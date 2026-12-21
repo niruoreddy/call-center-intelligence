@@ -346,7 +346,7 @@ SQL level (`RAISE(ABORT)` triggers + ORM listeners), so the trail cannot be rewr
 
 **CI:** `.github/workflows/ci.yml` runs ruff check, ruff format --check and pytest on Python 3.11.
 
-**Commits:** S1 `1c10e4c` → S2 `d0425af` → S3 `afadbe8` → S4 `58c900b` (Docker + docs) → S5 `07232d0` (audio hardening) → S6 (retry + supervisor review). S4/S5/S6 are local — see the push note in `CLINE_INBOX.md`.
+**Commits:** S1 `1c10e4c` → S2 `d0425af` → S3 `afadbe8` → S4 `58c900b` (Docker + docs) → S5 `07232d0` (audio hardening) → S6 `ab8365f` (retry + supervisor review). S4/S5/S6 are local — see the push note in `CLINE_INBOX.md`.
 
 ## Page 12 — Conclusion & future work
 
