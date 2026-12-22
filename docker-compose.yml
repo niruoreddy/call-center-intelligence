@@ -1,0 +1,19 @@
+# One-command deployment:  docker compose up -d --build
+# Put your provider key(s) in .env first (copy .env.example to .env).
+services:
+  app:
+    build: .
+    image: call-center-intelligence:latest
+    ports:
+      - "${APP_PORT:-7860}:7860"
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ccis-data:/app/data            # SQLite call history, reports, outputs
+      - ccis-model-cache:/app/cache    # downloaded Whisper model (kept across rebuilds)
+    restart: unless-stopped
+
+volumes:
+  ccis-data:
+  ccis-model-cache:

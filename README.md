@@ -256,7 +256,7 @@ Python 3.12 · LangGraph · LangChain (multi-provider) · faster-whisper · Pyda
 ```bash
 cd call-center-intelligence
 python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt   # app + test tools (use requirements.txt for the app only)
 cp .env.example .env   # then fill in the provider key(s) you want
 pytest                 # 217 tests
 python src/ui/app.py   # launch the Gradio app on http://0.0.0.0:7860
@@ -264,6 +264,26 @@ python src/ui/app.py   # launch the Gradio app on http://0.0.0.0:7860
 
 > The app **requires at least one LLM provider API key** for the triage chain.
 > Everything else (audio validation, guardrails, reports, persistence) works offline.
+
+## Run with Docker
+
+The easiest way to deploy. You need Docker with the Compose plugin.
+
+```bash
+cp .env.example .env        # then add at least one provider key (GROQ_API_KEY, GEMINI_API_KEY or OPENAI_API_KEY)
+docker compose up -d --build
+# open http://localhost:7860
+```
+
+- **Port:** set `APP_PORT=8080` in your shell or `.env` to publish on another host port.
+- **Data:** the call history (SQLite), reports and outputs live in the `ccis-data` volume, so they survive restarts and rebuilds.
+- **Whisper model:** downloaded on the first transcription and kept in the `ccis-model-cache` volume, so a rebuilt container does not download it again. The first call after a fresh install is slower for this reason.
+- **Health:** the container reports `healthy` once the web UI answers (`docker compose ps`).
+- **Logs / stop:** `docker compose logs -f app`, `docker compose down`. `docker compose down -v` also **deletes the data volumes**.
+- **CPU only:** the image runs transcription on CPU (int8). GPU use needs the NVIDIA container runtime and a CUDA image, which this setup does not include.
+- **Plain Docker:** `docker build -t call-center-intelligence . && docker run -p 7860:7860 --env-file .env -v ccis-data:/app/data call-center-intelligence`
+
+The image installs only the runtime dependencies (`requirements.txt`). Test tools are in `requirements-dev.txt`.
 
 ## Project layout
 
