@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -99,11 +100,117 @@ def _to_wav_ffmpeg(src: Path, wav: Path) -> Path:
     return wav
 
 
-def transcribe_audio(path: str | Path, model_size: str = "base", language: str | None = None) -> dict:
+def audio_sha256(paths: str | Path) -> str:
+    """SHA-256 of the audio file bytes (the base of the cache key)."""
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(paths, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+DECODE_SETTINGS_VERSION = "v1"
+
+
+def transcription_cache_key(
+    audio_hash: str, model_size: str, language: str | None, version: str = DECODE_SETTINGS_VERSION
+) -> str:
+    """Cache key = audio sha256 + model size + language + decode-settings version."""
+    return "|".join([audio_hash, model_size or "base", language or "auto", version])
+
+
+# ---- model/device helpers --------------------------------------------------
+
+logger = logging.getLogger(__name__)
+
+_MODEL_CACHE: dict = {}
+
+
+def resolve_device(device: str = "auto") -> tuple[str, str]:
+    """Resolve the requested device to (device, compute_type).
+
+    auto -> CUDA (float16) when ctranslate2 reports any GPU, else CPU (int8).
+    """
+    device = (device or "auto").lower()
+    if device == "cpu":
+        return "cpu", "int8"
+    if device == "cuda":
+        return "cuda", "float16"
+    # auto
+    try:
+        from ctranslate2 import get_cuda_device_count
+
+        if get_cuda_device_count() > 0:
+            return "cuda", "float16"
+    except Exception:  # noqa: BLE001 - ctranslate2 absent/broken
+        logger.warning("ctranslate2 CUDA check failed; falling back to CPU", exc_info=True)
+    return "cpu", "int8"
+
+
+def _load_model(model_size: str, device: str, compute_type: str):
+    """Load (and reuse) the WhisperModel for a (size, device) pair."""
+    key = (model_size, device)
+    model = _MODEL_CACHE.get(key)
+    if model is not None:
+        return model
+    from faster_whisper import WhisperModel
+
+    model = WhisperModel(model_size, device=device, compute_type=compute_type)
+    _MODEL_CACHE[key] = model
+    return model
+
+
+def _load_model_with_fallback(model_size: str, device: str, compute_type: str):
+    """Load the model; on CUDA failure fall back to CPU int8 and log it.
+
+    Returns (model, actual_device) — the actual device is "cpu" when the CUDA
+    load failed and the fallback kicked in.
+    """
+    try:
+        return _load_model(model_size, device, compute_type), device
+    except Exception as exc:
+        if device == "cuda":
+            logger.warning("CUDA model load failed (%s); falling back to CPU int8", exc)
+            return _load_model(model_size, "cpu", "int8"), "cpu"
+        raise
+
+
+def _words_from_segment(seg) -> list:
+    words = []
+    for w in getattr(seg, "words", None) or []:
+        if isinstance(w, dict):
+            words.append(
+                {
+                    "start": float(w.get("start", 0.0) or 0.0),
+                    "end": float(w.get("end", 0.0) or 0.0),
+                    "word": str(w.get("word", "")),
+                    "probability": float(w.get("probability", 0.0) or 0.0),
+                }
+            )
+        else:
+            words.append(
+                {
+                    "start": float(getattr(w, "start", 0.0) or 0.0),
+                    "end": float(getattr(w, "end", 0.0) or 0.0),
+                    "word": str(getattr(w, "word", "")),
+                    "probability": float(getattr(w, "probability", 0.0) or 0.0),
+                }
+            )
+    return words
+
+
+def transcribe_audio(
+    path: str | Path,
+    model_size: str = "base",
+    language: str | None = None,
+    device: str = "auto",
+) -> dict:
     """Transcribe audio to text using faster-whisper.
 
-    Returns a dict with: text, segments (list of {start, end, text}), language,
-    duration_seconds, model_size, confidence (avg log prob, higher = more confident).
+    Returns a dict with: text, segments (list of {start, end, text, words, speaker}),
+    language, duration_seconds, model_size, confidence (avg log prob, higher = better).
     Raises on unsupported/missing files.
     """
     info = validate_audio_file(path)
@@ -122,19 +229,28 @@ def transcribe_audio(path: str | Path, model_size: str = "base", language: str |
             except Exception:  # noqa: BLE001
                 wav_path = src
 
-        from faster_whisper import WhisperModel
-
-        model = WhisperModel(model_size, device="cpu", compute_type="int8")
+        resolved_device, compute_type = resolve_device(device)
+        model, actual_device = _load_model_with_fallback(model_size, resolved_device, compute_type)
         segments_iter, info_obj = model.transcribe(
             str(wav_path),
-            beam_size=5,
-            language=language,
+            beam_size=1,
+            condition_on_previous_text=False,
+            word_timestamps=True,
             vad_filter=True,
+            language=language,
         )
         segments = []
         confidences = []
         for seg in segments_iter:
-            segments.append({"start": float(seg.start), "end": float(seg.end), "text": seg.text.strip()})
+            segments.append(
+                {
+                    "start": float(seg.start),
+                    "end": float(seg.end),
+                    "text": seg.text.strip(),
+                    "words": _words_from_segment(seg),
+                    "speaker": "",
+                }
+            )
             confidences.append(float(getattr(seg, "avg_logprob", 0.0) or 0.0))
         text = " ".join(s["text"] for s in segments).strip()
         avg_conf = sum(confidences) / max(1, len(confidences)) if confidences else 0.0
@@ -148,6 +264,7 @@ def transcribe_audio(path: str | Path, model_size: str = "base", language: str |
             ),
             "model_size": model_size,
             "confidence": float(avg_conf),
+            "device": actual_device,
         }
     finally:
         if tmp_dir is not None and tmp_dir.exists():

@@ -57,3 +57,40 @@ def test_generate_batch_report_creates_pdf(test_settings):
     path = generate_batch_report(calls, test_settings)
     assert path.exists()
     assert path.stat().st_size > 100
+
+
+def test_generate_report_with_qa_dims_flags_and_incomplete(test_settings):
+    call = _call(
+        qa_dimensions={
+            "dimensions": {
+                "professionalism": {
+                    "score": 70.0,
+                    "weight": 0.15,
+                    "justification": "Good greeting [00:01].",
+                    "timestamps": ["[00:01]"],
+                    "valid": True,
+                },
+                "empathy": {
+                    "score": 50.0,
+                    "weight": 0.20,
+                    "justification": "Meh [00:02].",
+                    "timestamps": ["[00:02]"],
+                    "valid": True,
+                },
+            },
+            "weights": {"professionalism": 0.15, "empathy": 0.20},
+            "overall_score": 61.0,
+            "flags": [{"flag": "no closure", "severity": "major", "timestamp": "[00:09]"}],
+            "llm_reported_total": 99,
+            "incomplete_dimensions": ["compliance"],
+            "qa_incomplete": True,
+        },
+        qa_incomplete=True,
+    )
+    path = generate_report(call, test_settings)
+    assert path.exists()
+    assert path.stat().st_size > 100
+
+
+def test_fmt_dt_handles_unparseable_string():
+    assert _fmt_dt("not-a-date") == "not-a-date"

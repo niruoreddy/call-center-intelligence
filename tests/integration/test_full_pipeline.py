@@ -67,13 +67,16 @@ def test_full_pipeline_processed(test_settings, tmp_path, monkeypatch):
         {"intent": "billing", "confidence": 0.91, "rationale": "billing", "sub_category": "charge"},
         {"sentiment": "negative", "confidence": 0.8, "overall_score": -0.6, "rationale": "frustrated"},
         {
-            "overall_score": 68.0,
-            "greeting_ok": True,
-            "problem_addressed": False,
-            "empathy_present": True,
-            "closure_present": False,
-            "issues": ["no closure"],
-            "rationale": "ok",
+            "dimensions": {
+                "professionalism": {"score": 70, "justification": "Nice greeting [00:00]."},
+                "empathy": {"score": 75, "justification": "Empathic [00:05]."},
+                "problem_resolution": {"score": 60, "justification": "Partially solved [00:10]."},
+                "compliance": {"score": 65, "justification": "Compliant [00:15]."},
+                "clarity": {"score": 55, "justification": "A bit unclear [00:20]."},
+            },
+            "compliance_flags": [{"flag": "no closure", "severity": "minor", "timestamp": "[00:20]"}],
+            "rationale": "decent",
+            "overall_score": 99,  # must be ignored — overall is computed in code
         },
         {
             "summary": "Customer wanted a refund.",
@@ -88,7 +91,8 @@ def test_full_pipeline_processed(test_settings, tmp_path, monkeypatch):
     assert result["status"] == "processed"
     assert result["intent"] == "billing"
     assert result["sentiment"] == "negative"
-    assert result["quality_score"] == 68.0
+    expected = 0.15 * 70 + 0.20 * 75 + 0.30 * 60 + 0.20 * 65 + 0.15 * 55
+    assert result["quality_score"] == round(expected, 1)
     assert result["escalate"] is True
     assert result["summary"] == "Customer wanted a refund."
     assert result["language"] == "en"
@@ -101,6 +105,16 @@ def test_full_pipeline_processed(test_settings, tmp_path, monkeypatch):
     assert call is not None
     assert call["status"] == "processed"
     assert call["intent"] == "billing"
+    assert call["quality_score"] == round(expected, 1)
+    assert call["qa_dimensions"]["overall_score"] == round(expected, 1)
+    assert call["qa_dimensions"]["weights"] == {
+        "professionalism": 0.15,
+        "empathy": 0.20,
+        "problem_resolution": 0.30,
+        "compliance": 0.20,
+        "clarity": 0.15,
+    }
+    assert len(call["qa_dimensions"]["flags"]) == 1
 
 
 def test_pipeline_blocks_adversarial_transcript(test_settings, tmp_path, monkeypatch):

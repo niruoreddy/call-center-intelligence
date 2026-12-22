@@ -1,11 +1,14 @@
-"""PDF report generation via reportlab (offline, no external services)."""
+"""PDF report generation via reportlab (offline, no external services) + JSON export."""
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from pathlib import Path
 
 from utils.config import Settings
+
+SCHEMA_VERSION = 1
 
 
 def _fmt_dt(iso: str | None) -> str:
@@ -132,7 +135,7 @@ def generate_report(call: dict, settings: Settings, out_dir: Path | None = None)
 
     story.append(Paragraph("Quality & Sentiment", h1))
     summary_rows = [
-        ["Overall quality", f"{call.get('quality_score', 0.0):.1f} / 100"],
+        ["Overall quality", f"{call.get('quality_score', 0.0):.1f} / 100 (computed in code)"],
         ["Sentiment", f"{call.get('sentiment', 'neutral')}  ({call.get('sentiment_score', 0.0):+.2f})"],
         ["Escalation", "YES" if call.get("escalate") else "NO"],
         ["Priority", str(call.get("escalation_priority", "low")).upper()],
@@ -140,6 +143,43 @@ def generate_report(call: dict, settings: Settings, out_dir: Path | None = None)
     ]
     story.append(_kv_table(summary_rows, body))
     story.append(Spacer(1, 6))
+
+    # QA dimensions (S2): five weighted dimensions + justifications + flags
+    qa = call.get("qa_dimensions") or {}
+    dims = qa.get("dimensions") or {}
+    if dims:
+        story.append(Paragraph("QA Dimensions", h1))
+        rows = []
+        for name, dim in dims.items():
+            weight = (qa.get("weights") or {}).get(name, 0.0)
+            ts = dim.get("timestamps") or []
+            rows.append(
+                [
+                    f"{name.replace('_', ' ').capitalize()} ({weight:.0%})",
+                    f"<b>{dim.get('score', 0.0):.1f}/100</b>"
+                    + (f"  &nbsp;<i>{dim.get('justification', '')}</i>" if dim.get("justification") else "")
+                    + (f"  <i>[{', '.join(ts)}]</i>" if ts else ""),
+                ]
+            )
+        story.append(_kv_table(rows, body))
+        story.append(Spacer(1, 6))
+        flags = qa.get("flags") or []
+        if flags:
+            story.append(Paragraph("Compliance Flags", h1))
+            for f in flags:
+                sev = (f.get("severity") or "minor").upper()
+                ts = f.get("timestamp", "")
+                story.append(Paragraph(f"• [{sev}] {f.get('flag', '?')}{f'  ({ts})' if ts else ''}", body))
+            story.append(Spacer(1, 6))
+        if call.get("qa_incomplete"):
+            story.append(
+                Paragraph(
+                    "⚠️ QA incomplete — a dimension was missing/invalid after one re-ask; "
+                    f"neutral 50 used for: {', '.join(qa.get('incomplete_dimensions') or [])}.",
+                    small,
+                )
+            )
+            story.append(Spacer(1, 6))
 
     story.append(Paragraph("Intent & Resolution", h1))
     story.append(
@@ -173,6 +213,7 @@ def generate_report(call: dict, settings: Settings, out_dir: Path | None = None)
         story.append(Paragraph(chunk.replace("\n", "<br/>"), body))
 
     doc.build(story)
+    _record_report_generated(settings, call.get("id", ""), batch=False)
     return out_path
 
 
@@ -273,4 +314,151 @@ def generate_batch_report(calls: list[dict], settings: Settings, out_dir: Path |
     )
     story.append(t)
     doc.build(story)
+    _record_report_generated(settings, "", batch=True)
+    return out_path
+
+
+# -------------------------------------------------------------------------------
+# JSON export (S3) — versioned schema, includes dimensions, summary, escalation,
+# guard result, chain attempts and the audit trail for that call.
+# -------------------------------------------------------------------------------
+
+
+def _record_report_generated(settings, call_id: str, batch: bool) -> None:
+    try:
+        from services.audit import record
+
+        record("report generated", call_id=call_id or None, settings=settings, batch=batch)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _audit_trail_for_call(settings, call_id: str) -> list[dict]:
+    from sqlalchemy import select
+
+    from database.models import AuditLog
+    from services.db import init_db
+
+    _, SessionLocal = init_db(settings)
+    with SessionLocal() as sess:
+        rows = (
+            sess.execute(select(AuditLog).where(AuditLog.call_id == call_id).order_by(AuditLog.id.asc()))
+            .scalars()
+            .all()
+        )
+        return [
+            {
+                "id": r.id,
+                "ts": r.ts.isoformat() if r.ts else None,
+                "call_id": r.call_id,
+                "event": r.event,
+                "actor": r.actor,
+                "severity": r.severity,
+                "detail": r.detail or {},
+                "prev_hash": r.prev_hash,
+                "hash": r.hash,
+            }
+            for r in rows
+        ]
+
+
+def build_call_json(call: dict, audit_trail: list[dict] | None = None) -> dict:
+    """Versioned JSON schema for a single call (schema_version 1)."""
+    qa = call.get("qa_dimensions") or {}
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "id": call.get("id", ""),
+        "status": call.get("status", "unknown"),
+        "created_at": call.get("created_at"),
+        "audio_filename": call.get("audio_filename", ""),
+        "duration_seconds": call.get("duration_seconds", 0.0),
+        "language": call.get("language", "en"),
+        "transcript": call.get("transcript", ""),
+        "segments": call.get("segments") or [],
+        "intent": call.get("intent", "other"),
+        "intent_confidence": call.get("intent_confidence", 0.0),
+        "intent_rationale": call.get("intent_rationale", ""),
+        "intent_sub_category": call.get("intent_sub_category", ""),
+        "sentiment": call.get("sentiment", "neutral"),
+        "sentiment_confidence": call.get("sentiment_confidence", 0.0),
+        "sentiment_score": call.get("sentiment_score", 0.0),
+        "quality_score": call.get("quality_score", 0.0),
+        "quality_issues": call.get("quality_issues") or [],
+        "quality_rationale": call.get("quality_rationale", ""),
+        "qa_dimensions": qa,
+        "qa_incomplete": bool(call.get("qa_incomplete")),
+        "qa_incomplete_dimensions": call.get("qa_incomplete_dimensions") or [],
+        "summary": call.get("summary", ""),
+        "key_points": call.get("key_points") or [],
+        "resolution": call.get("resolution", ""),
+        "escalate": bool(call.get("escalate")),
+        "escalation_priority": call.get("escalation_priority", "low"),
+        "escalation_reason": call.get("escalation_reason", ""),
+        "escalation_queue": call.get("escalation_queue", "standard"),
+        "guard": {
+            "severity": call.get("guard_severity", "none"),
+            "blocked": bool(call.get("guard_blocked", False)),
+            "threat": bool(call.get("guard_threat", False)),
+            "reasons": call.get("guard_reasons") or [],
+            "label": call.get("classification_label", "safe"),
+            "redacted_text": call.get("redacted_text", ""),
+        },
+        "chain_used": call.get("chain_used") or [],
+        "chain_attempts": call.get("chain_attempts") or [],
+        "llm_error": call.get("llm_error", ""),
+        "audit": audit_trail or [],
+    }
+
+
+def export_call_json(call_id: str, settings: Settings | None = None, out_dir: Path | None = None) -> Path:
+    """Write a versioned JSON export for one call. Returns the file path."""
+    from services.db import get_call
+
+    settings = settings or _settings_from_call(call_id)
+    out_dir = out_dir or settings.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    call = get_call(settings, call_id)
+    if not call:
+        raise FileNotFoundError(f"Call {call_id} not found")
+    trail = _audit_trail_for_call(settings, call_id)
+    payload = build_call_json(call, trail)
+    out_path = out_dir / f"call_{call_id}.json"
+    out_path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    try:
+        from services.audit import record
+
+        record("report exported", call_id=call_id, settings=settings, format="json")
+    except Exception:  # noqa: BLE001
+        pass
+    return out_path
+
+
+def _settings_from_call(call_id: str):
+    from utils.config import load_settings
+
+    return load_settings()
+
+
+def export_batch_json(settings: Settings | None = None, out_dir: Path | None = None) -> Path:
+    """Write a versioned JSON export for the most recent calls. Returns the file path."""
+    from services.db import list_calls
+
+    settings = settings or _settings_from_call("")
+    out_dir = out_dir or settings.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    calls = list_calls(settings, limit=100)
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "generated_at": datetime.now().isoformat(),
+        "count": len(calls),
+        "calls": [build_call_json(c, _audit_trail_for_call(settings, c["id"])) for c in calls],
+    }
+    out_path = out_dir / "batch_report.json"
+    out_path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    try:
+        from services.audit import record
+
+        record("report exported", settings=settings, format="json", batch=True, count=len(calls))
+    except Exception:  # noqa: BLE001
+        pass
     return out_path

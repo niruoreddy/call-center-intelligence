@@ -16,7 +16,9 @@ SYSTEM = (
 )
 
 
-def classify_intent(transcript: str, settings: Settings) -> tuple[IntentOutput, dict]:
+def classify_intent(
+    transcript: str, settings: Settings
+) -> tuple[IntentOutput, object]:  # second element: LLMResult | dict | None
     if not transcript.strip():
         return IntentOutput(intent="other", confidence=0.0, rationale="empty transcript"), {
             "provider": "skipped",
@@ -27,11 +29,11 @@ def classify_intent(transcript: str, settings: Settings) -> tuple[IntentOutput, 
         {"role": "system", "content": SYSTEM},
         {"role": "user", "content": f"Transcript:\n{transcript[:4000]}"},
     ]
-    parsed, _ = run_json(settings, messages)
+    parsed, result = run_json(settings, messages)
     out = IntentOutput(
         intent=str(parsed.get("intent", "other"))[:64] or "other",
         confidence=float(parsed.get("confidence", 0.0) or 0.0),
         rationale=str(parsed.get("rationale", ""))[:500],
         sub_category=str(parsed.get("sub_category", ""))[:200],
     )
-    return out, {"provider": "llm", "fallback": None}
+    return out, result

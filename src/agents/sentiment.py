@@ -13,7 +13,9 @@ SYSTEM = (
 )
 
 
-def analyze_sentiment(transcript: str, settings: Settings) -> tuple[SentimentOutput, dict]:
+def analyze_sentiment(
+    transcript: str, settings: Settings
+) -> tuple[SentimentOutput, object]:  # second element: LLMResult | dict | None
     if not transcript.strip():
         return SentimentOutput(
             sentiment="neutral", confidence=0.0, overall_score=0.0, rationale="empty transcript"
@@ -23,11 +25,11 @@ def analyze_sentiment(transcript: str, settings: Settings) -> tuple[SentimentOut
         {"role": "system", "content": SYSTEM},
         {"role": "user", "content": f"Transcript:\n{transcript[:4000]}"},
     ]
-    parsed, _ = run_json(settings, messages)
+    parsed, result = run_json(settings, messages)
     out = SentimentOutput(
         sentiment=str(parsed.get("sentiment", "neutral")).lower()[:32] or "neutral",
         confidence=float(parsed.get("confidence", 0.0) or 0.0),
         overall_score=float(parsed.get("overall_score", 0.0) or 0.0),
         rationale=str(parsed.get("rationale", ""))[:500],
     )
-    return out, {"provider": "llm"}
+    return out, result

@@ -33,6 +33,8 @@ class Call(Base):
     sentiment_confidence = mapped_column(Float, default=0.0)
     sentiment_score = mapped_column(Float, default=0.0)
     quality_score = mapped_column(Float, default=0.0)
+    qa_dimensions = mapped_column(JSON, default=dict)
+    qa_incomplete = mapped_column(Boolean, default=False)
     escalate = mapped_column(Boolean, default=False)
     escalation_priority = mapped_column(String(32), default="low")
     escalation_reason = mapped_column(Text, default="")
@@ -43,6 +45,7 @@ class Call(Base):
     guard_severity = mapped_column(String(32), default="none")
     guard_threat = mapped_column(Boolean, default=False)
     guard_blocked = mapped_column(Boolean, default=False)
+    guard_reasons = mapped_column(JSON, default=list)
     classification_label = mapped_column(String(32), default="safe")
     chain_used = mapped_column(JSON, default=list)
     chain_attempts = mapped_column(JSON, default=list)
@@ -51,7 +54,54 @@ class Call(Base):
     llm_error_detail = mapped_column(Text, default="")
     notes = mapped_column(JSON, default=list)
     report_path = mapped_column(String(512), default="")
+    review_status = mapped_column(String(32), default="", nullable=False)
+    review_reason = mapped_column(Text, default="", nullable=False)
+    reviewer = mapped_column(String(64), default="", nullable=False)
+    decision = mapped_column(String(32), default="", nullable=False)
+    reviewed_at = mapped_column(DateTime, default=None, nullable=True)
     segments = relationship("Segment", back_populates="call", cascade="all, delete-orphan")
+
+
+class AuditLog(Base):
+    """Append-only audit trail. See services/audit.py for the append-only
+    guarantees (ORM listeners + SQLite triggers + hash chain)."""
+
+    __tablename__ = "audit_log"
+
+    id = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts = mapped_column(DateTime, default=_utcnow, nullable=False)
+    call_id = mapped_column(String(36), nullable=True, index=True)  # no cascade delete
+    event = mapped_column(String(64), nullable=False, index=True)
+    actor = mapped_column(String(64), default="system", nullable=False)
+    severity = mapped_column(String(32), default="info", nullable=False)
+    detail = mapped_column(JSON, default=dict, nullable=False)
+    prev_hash = mapped_column(String(128), default="", nullable=False)
+    hash = mapped_column(String(128), nullable=False, default="")
+
+
+class TranscriptionCache(Base):
+    """Whisper cache: redacted transcript text keyed by the composite cache key.
+
+    The primary key is the composite cache key
+    ``audio_sha256 | model_size | language | decode_settings_version``
+    (the decode-settings version is a bumped constant that invalidates stale
+    cache entries when the decode settings change). The raw sha256 is kept as a
+    regular column for audit/debug. Only redacted text is ever stored.
+    """
+
+    __tablename__ = "transcription_cache"
+
+    cache_key = mapped_column(String(255), primary_key=True)
+    audio_sha256 = mapped_column(String(64), nullable=False, default="")
+    model_size = mapped_column(String(32), default="base", nullable=False)
+    language = mapped_column(String(16), default="en", nullable=False)
+    decode_settings_version = mapped_column(String(16), default="v1", nullable=False)
+    text = mapped_column(Text, default="", nullable=False)
+    segments = mapped_column(JSON, default=list, nullable=False)
+    duration = mapped_column(Float, default=0.0, nullable=False)
+    confidence = mapped_column(Float, default=0.0, nullable=False)
+    created_at = mapped_column(DateTime, default=_utcnow, nullable=False)
+    hits = mapped_column(Integer, default=0, nullable=False)
 
 
 class Segment(Base):
@@ -64,4 +114,5 @@ class Segment(Base):
     start_sec = mapped_column(Float, default=0.0)
     end_sec = mapped_column(Float, default=0.0)
     text = mapped_column(Text, default="")
+    speaker = mapped_column(String(16), default="")
     call = relationship("Call", back_populates="segments")

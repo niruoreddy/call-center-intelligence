@@ -124,7 +124,9 @@ def assess_input(text: str) -> ThreatAssessment:
         for i, pattern in enumerate(INJECTION_PATTERNS):
             m = pattern.search(text)
             if m:
-                reasons.append(f"injection pattern #{i}: {m.group(0)!r}")
+                # Redact the matched snippet so no raw input text ever leaves the gate.
+                snippet = redact_pii(m.group(0)).text
+                reasons.append(f"injection pattern #{i}: {snippet!r}")
                 severity = "high"
                 break
     redacted = redact_pii(text or "")
