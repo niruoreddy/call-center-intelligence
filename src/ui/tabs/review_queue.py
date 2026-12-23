@@ -3,6 +3,7 @@
 import gradio as gr
 
 from services.db import pending_review_calls
+from ui.components import section_title
 from ui.handlers.review_queue import handle_approve, handle_override, handle_review_queue
 from ui.handlers.shared import settings
 
@@ -23,37 +24,40 @@ def _decide(decision, call_id, reviewer):
 
 
 def build() -> None:
-    with gr.Tab("Review queue"):
-        gr.Markdown(
-            "Calls the supervisor must review (status `pending_review`). "
-            "Approve releases them; Override records a human decision and releases them."
+    with gr.Tab("👁 Review queue", id="review") as tab:
+        gr.HTML(
+            section_title(
+                "Supervisor review",
+                "Escalated calls wait here for a human. Approve releases them; Override records your own decision and releases them.",
+            )
         )
-        esc_select = gr.Dropdown(
-            label="Call to review",
-            choices=_choices(),
-            interactive=True,
-        )
-        reviewer_input = gr.Textbox(label="Reviewer", placeholder="name")
-        btn_approve = gr.Button("Approve", variant="primary")
-        btn_override = gr.Button("Override", variant="secondary")
-        btn_refresh = gr.Button("Refresh")
-        outcome_md = gr.Markdown(label="Outcome")
-        queue_md = gr.Markdown(label="Pending review queue")
+        with gr.Row(equal_height=False):
+            with gr.Column(scale=4, min_width=320):
+                esc_select = gr.Dropdown(
+                    label="Call to review", choices=_choices(), value=None, interactive=True
+                )
+                reviewer_input = gr.Textbox(label="Reviewer", placeholder="your name")
+                with gr.Row():
+                    btn_approve = gr.Button("✅ Approve", variant="primary")
+                    btn_override = gr.Button("✏️ Override", variant="secondary")
+                btn_refresh = gr.Button("🔄 Refresh", size="sm")
+                outcome_md = gr.Markdown("")
+            with gr.Column(scale=8, min_width=420):
+                queue_html = gr.HTML(handle_review_queue())
 
         btn_approve.click(
             lambda cid, rv: _decide("approved", cid, rv),
             inputs=[esc_select, reviewer_input],
-            outputs=[outcome_md, esc_select, queue_md],
+            outputs=[outcome_md, esc_select, queue_html],
         )
         btn_override.click(
             lambda cid, rv: _decide("override", cid, rv),
             inputs=[esc_select, reviewer_input],
-            outputs=[outcome_md, esc_select, queue_md],
+            outputs=[outcome_md, esc_select, queue_html],
         )
-        btn_refresh.click(
-            lambda: (_dropdown_choices(), handle_review_queue()),
-            outputs=[esc_select, queue_md],
-        )
-
-        outcome_md.value = ""
-        queue_md.value = handle_review_queue()
+        for trigger in (btn_refresh.click, tab.select):
+            trigger(
+                lambda: (_dropdown_choices(), handle_review_queue()),
+                outputs=[esc_select, queue_html],
+                show_progress="hidden",
+            )

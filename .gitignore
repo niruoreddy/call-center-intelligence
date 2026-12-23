@@ -35,3 +35,6 @@ Thumbs.db
 .coverage
 htmlcov/
 .ruff_cache/
+
+# Demo library: per-sample metadata cache written by scripts/generate_samples.py (manifest.json has the same data)
+samples/audio/*.json

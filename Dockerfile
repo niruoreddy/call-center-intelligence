@@ -14,6 +14,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY src/ ./src/
+# The 100 demo calls (audio + manifest). Read-only, so it lives outside the writable data volume.
+COPY samples/ ./samples/
 
 # Writable dirs: SQLite calls DB and reports (data), and the downloaded Whisper model (cache).
 RUN mkdir -p /app/data /app/cache/huggingface \

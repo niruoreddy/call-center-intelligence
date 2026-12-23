@@ -67,3 +67,7 @@ def test_readme_documents_docker():
     readme = _read("README.md")
     assert "docker compose up -d --build" in readme
     assert "ccis-data" in readme and "ccis-model-cache" in readme
+
+
+def test_image_ships_the_demo_samples():
+    assert "COPY samples/ ./samples/" in _read("Dockerfile")

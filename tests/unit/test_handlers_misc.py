@@ -57,7 +57,7 @@ def test_handle_history_rows(test_settings, monkeypatch):
     _patch(history_handler, test_settings, monkeypatch)
     save_call(test_settings, _state())
     rows = history_handler.handle_history()
-    assert "processed" in rows or "✅" in rows
+    assert "Processed" in rows
 
 
 # --- quality -----------------------------------------------------------------
@@ -72,7 +72,8 @@ def test_handle_stats_with_call(test_settings, monkeypatch):
     _patch(quality_handler, test_settings, monkeypatch)
     save_call(test_settings, _state(escalate=True, escalation_priority="high"))
     text = quality_handler.handle_stats()
-    assert "**Total calls:** 1" in text
+    assert "Total calls" in text
+    assert "Needs attention" in text or "Call health" in text
 
 
 def test_handle_quality_dimensions_no_calls(test_settings, monkeypatch):
@@ -120,7 +121,7 @@ def test_handle_quality_dimensions_renders_dims_and_flags(test_settings, monkeyp
     text = quality_handler.handle_quality_dimensions(cid)
     assert "overall" in text.lower()
     assert "professionalism" in text.lower()
-    assert "[MAJOR]" in text
+    assert "MAJOR" in text
 
 
 # --- transcript --------------------------------------------------------------
@@ -180,63 +181,110 @@ def test_reports_provider_info(test_settings, monkeypatch):
 # --- analyze pipeline path (mocked) ------------------------------------------
 
 
-def test_handle_analyze_empty_path(test_settings, monkeypatch):
+def _verified_session():
+    from services.captcha import new_challenge, verify_challenge
+
+    ch = new_challenge()
+    assert verify_challenge(ch.token, ch.challenge)
+    return ch.token
+
+
+def _fake_stream(final_state, fail=False):
+    """A stand-in for workflow.run_pipeline_stream (no Whisper, no LLM)."""
+
+    def stream(audio_path, settings=None, call_id=""):
+        state = {"call_id": "abc123", "status": "pending", "notes": []}
+        steps = [
+            ("intake", {"guard_severity": "none", "guard_blocked": False, "status": "intake"}),
+            (
+                "transcribe",
+                {"duration_seconds": 42.0, "language": "en", "segments": [], "status": "transcribed"},
+            ),
+            ("intent", {"intent": "billing", "intent_confidence": 0.88}),
+        ]
+        for node, upd in steps:
+            state.update(upd)
+            yield node, upd, state
+        if fail:
+            raise RuntimeError("pipeline blew up")
+        state.update(final_state)
+        yield "persist", final_state, state
+
+    return stream
+
+
+_RESULT = {
+    "status": "processed",
+    "sentiment": "negative",
+    "sentiment_score": -0.4,
+    "quality_score": 72.0,
+    "escalate": False,
+    "escalation_priority": "low",
+    "chain_used": ["GROQ"],
+    "summary": "summary text",
+    "resolution": "resolved it",
+    "transcript": "transcript text <b>bold</b>",
+    "key_points": ["point one", "point two"],
+}
+
+
+def _patched_analyze(test_settings, monkeypatch, **stream_kwargs):
     import ui.handlers.analyze as analyze_handler
 
     monkeypatch.setattr(analyze_handler, "settings", test_settings)
-    msg, *_ = analyze_handler.handle_analyze("", "")
-    assert "upload an audio file" in msg
+    monkeypatch.setattr(analyze_handler, "sidebar_stats", lambda: "stats")
+    monkeypatch.setattr(analyze_handler, "run_pipeline_stream", _fake_stream(_RESULT, **stream_kwargs))
+    return analyze_handler
 
 
-def test_handle_analyze_success_path(test_settings, monkeypatch, tmp_path):
+def test_analyze_requires_captcha(test_settings, monkeypatch):
+    handler = _patched_analyze(test_settings, monkeypatch)
+    outs = [handler.named(o) for o in handler.handle_analyze_stream("fake.wav", "")]
+    assert len(outs) == 1
+    assert "Verify the CAPTCHA" in outs[0]["banner"]
+
+
+def test_analyze_empty_path(test_settings, monkeypatch):
+    handler = _patched_analyze(test_settings, monkeypatch)
+    outs = [handler.named(o) for o in handler.handle_analyze_stream("", _verified_session())]
+    assert "audio file" in outs[0]["banner"]
+
+
+def test_analyze_streams_progress_then_result(test_settings, monkeypatch):
+    handler = _patched_analyze(test_settings, monkeypatch)
+    outs = [handler.named(o) for o in handler.handle_analyze_stream("fake.wav", _verified_session())]
+    # one frame to start, one per node, one final frame with the result
+    assert len(outs) == 1 + 4 + 1
+    assert "running" in outs[2]["flow"]  # the next node is lit while the previous result is shown
+    assert "cc-stage run" in outs[2]["progress"]  # ... and so is its chip in Operator mode
+    last = outs[-1]
+    assert "Pipeline complete" in last["flow"] and "Pipeline complete" in last["arch_flow"]
+    assert "arr-main" in last["flow"] and "arr-arch" in last["arch_flow"]  # distinct arrowhead ids
+    assert "Finished" in last["progress"]
+    assert "Call processed" in last["banner"] and "abc123" in last["banner"]
+    assert "summary text" in last["overview"] and "point one" in last["overview"]
+    assert "transcript text" in last["transcript"]
+    assert "<b>bold</b>" not in last["transcript"]  # transcript text is escaped, never rendered as markup
+    assert last["call_id"] == "abc123"
+    assert last["stats"] == "stats"
+    # Debug extras: one trace block per node, and the raw state
+    assert last["trace"].count("<details>") == 4
+    assert "billing" in last["trace"] and "billing" in last["raw"]
+
+
+def test_analyze_error_path(test_settings, monkeypatch):
+    handler = _patched_analyze(test_settings, monkeypatch, fail=True)
+    outs = [handler.named(o) for o in handler.handle_analyze_stream("fake.wav", _verified_session())]
+    assert "Pipeline error" in outs[-1]["banner"]
+    assert "pipeline blew up" in outs[-1]["banner"]
+
+
+def test_captcha_disabled_skips_the_gate(test_settings, monkeypatch):
     import ui.handlers.analyze as analyze_handler
 
+    monkeypatch.setattr(test_settings, "captcha_enabled", False)
     monkeypatch.setattr(analyze_handler, "settings", test_settings)
-    monkeypatch.setattr(
-        analyze_handler,
-        "run_pipeline",
-        lambda *a, **k: {
-            "call_id": "abc123",
-            "status": "processed",
-            "duration_seconds": 42.0,
-            "language": "en",
-            "intent": "billing",
-            "intent_confidence": 0.88,
-            "sentiment": "negative",
-            "sentiment_score": -0.4,
-            "quality_score": 72.0,
-            "escalate": False,
-            "escalation_priority": "low",
-            "guard_severity": "none",
-            "guard_blocked": False,
-            "chain_used": ["GROQ"],
-            "summary": "summary text",
-            "resolution": "resolved it",
-            "transcript": "transcript text",
-            "key_points": ["point one", "point two"],
-            "guard_reasons": [],
-            "redacted_text": "",
-        },
-    )
-    out = analyze_handler.handle_analyze("fake.wav", "token")
-    assert out[0].startswith("✅") or "PROCESSED" in out[0]
-    assert "abc123" in out[1]
-    assert out[3].startswith("summary text")
-    assert "transcript text" in out[2]
-    assert out[6] == "abc123"
-
-
-def test_handle_analyze_error_path(test_settings, monkeypatch):
-    import ui.handlers.analyze as analyze_handler
-
-    monkeypatch.setattr(analyze_handler, "settings", test_settings)
-
-    def boom(*a, **k):
-        raise RuntimeError("pipeline blew up")
-
-    monkeypatch.setattr(analyze_handler, "run_pipeline", boom)
-    msg, *_ = analyze_handler.handle_analyze("fake.wav", "token")
-    assert "Pipeline error" in msg
+    assert analyze_handler.captcha_passed("")
 
 
 def test_analyze_report_persists_call(test_settings, monkeypatch):
@@ -282,13 +330,11 @@ def test_build_app_renders_headless(test_settings, monkeypatch):
     import ui.handlers.review_queue as h_rq
     import ui.handlers.shared as h_shared
     import ui.handlers.transcript as h_transcript
-    import ui.tabs.quality as t_quality
     import ui.tabs.review_queue as t_rq
 
     monkeypatch.setattr(h_shared, "settings", test_settings)
     for mod in (h_history, h_quality, h_reports, h_rq, h_transcript):
         monkeypatch.setattr(mod, "settings", test_settings)
-    monkeypatch.setattr(t_quality, "settings", test_settings)
     monkeypatch.setattr(t_rq, "settings", test_settings)
 
     from ui.app import build_app

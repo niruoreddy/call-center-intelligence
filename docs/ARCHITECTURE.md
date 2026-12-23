@@ -68,7 +68,7 @@ Off-line PDF generation via reportlab.
 Gradio Blocks with a CAPTCHA gate (`services/captcha`) and 7 tabs:
 Analyze · Transcription · Quality · Transcript · History · Review queue · Reports.
 
-## Graph (src/workflow.py)
+## Graph (src/workflow/)
 
 ```
         intake

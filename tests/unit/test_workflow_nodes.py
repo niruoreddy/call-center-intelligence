@@ -1,4 +1,4 @@
-"""Unit tests for workflow.py nodes (routing + intake gate)."""
+"""Unit tests for the workflow nodes (routing + intake gate)."""
 
 import wave
 from pathlib import Path

@@ -1,38 +1,28 @@
-"""Gradio entrypoint — thin launcher. Tabs live in ui/tabs, handlers in ui/handlers."""
+"""Gradio entrypoint — thin launcher. Layout in ui/shell.py, tabs in ui/tabs, handlers in ui/handlers."""
 
 import sys
 from pathlib import Path
 
-import gradio as gr
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from services.samples import samples_dir
 from ui.handlers.shared import settings
-from ui.style import CUSTOM_CSS
-from ui.tabs import analyze, history, quality, reports, review_queue, transcript, transcription
-
-
-def build_app():
-    with gr.Blocks(title=settings.app_name) as demo:
-        gr.HTML(
-            f"<div class='cc-header'><div class='cc-title'>🎙️ {settings.app_name}</div>"
-            f"<div class='cc-sub'>AI-powered call QA triage pipeline · multi-LLM · guardrails · reports</div></div>"
-        )
-        with gr.Tabs():
-            analyze.build()
-            transcription.build()
-            quality.build()
-            history.build()
-            transcript.build()
-            review_queue.build()
-            reports.build()
-    return demo
+from ui.head import MIC_CHECK_HEAD
+from ui.shell import build_app
+from ui.style import CUSTOM_CSS, build_theme
+from utils.logs import configure_logging
 
 
 def main():
-    demo = build_app()
-    demo.queue().launch(
-        server_name="0.0.0.0", server_port=7860, share=False, theme=gr.themes.Soft(), css=CUSTOM_CSS
+    configure_logging(settings.log_level)
+    build_app().queue().launch(
+        server_name="0.0.0.0",
+        server_port=7860,
+        share=False,
+        theme=build_theme(),
+        css=CUSTOM_CSS,
+        allowed_paths=[str(samples_dir())],
+        head=MIC_CHECK_HEAD,
     )
 
 
