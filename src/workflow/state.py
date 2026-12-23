@@ -19,6 +19,7 @@ class AgentState(TypedDict, total=False):
     guard_severity: str
     guard_blocked: bool
     guard_sensitive: list
+    guard_masked: dict
     redacted_text: str
     classification_label: str
     intent: str

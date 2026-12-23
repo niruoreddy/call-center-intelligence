@@ -312,6 +312,8 @@ Switch with the **Mode** control at the top of the left sidebar (your choice is 
 
 Secrets never appear in Debug views: the settings object (which holds the API keys) is dropped and anything key-like is masked.
 
+**Seeing what was masked.** The **Guard** tab of a call has a *What was masked* panel: one chip per kind of sensitive data with a count (`password ×1`, `phone ×2`), kinds that were detected but cannot be masked (`medical`), and whether the call was held for review and under which ticket. The flowchart's Transcribe box shows the total (`48s · 3 segs · 3 masked`), and **Steps** lists `guard_masked` and `guard_sensitive` for that stage. The panel shows kinds and counts only — never the original values, which the app does not keep.
+
 ### The tabs
 
 | Tab | What it shows |

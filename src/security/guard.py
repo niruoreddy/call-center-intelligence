@@ -138,6 +138,20 @@ _PLACEHOLDER = re.compile(r"\[([A-Z_]+)\]")
 _KNOWN_PLACEHOLDERS = {name.upper(): name for name, *_ in PII_PATTERNS}
 
 
+def masked_counts(text: str) -> dict[str, int]:
+    """How many of each kind were masked, read from the placeholders in already-masked text.
+
+    ``{"credit_card": 1, "ssn": 1}``. Counting placeholders (not the original values) means this
+    works the same on a fresh transcript and on a cached one, and can never expose a raw value.
+    """
+    counts: dict[str, int] = {}
+    for tag in _PLACEHOLDER.findall(text or ""):
+        name = _KNOWN_PLACEHOLDERS.get(tag)
+        if name:
+            counts[name] = counts.get(name, 0) + 1
+    return dict(sorted(counts.items()))
+
+
 @dataclass
 class RedactionResult:
     text: str
@@ -240,6 +254,7 @@ class ThreatAssessment:
     severity: str = "none"  # none | low | high
     redacted_text: str = ""
     sensitive: list[str] = field(default_factory=list)  # sensitive-data categories seen (masked or detected)
+    masked: dict[str, int] = field(default_factory=dict)  # how many of each kind were masked
 
     def to_dict(self):
         return {
@@ -248,6 +263,7 @@ class ThreatAssessment:
             "severity": self.severity,
             "redacted_text": self.redacted_text,
             "sensitive": list(self.sensitive),
+            "masked": dict(self.masked),
         }
 
 
@@ -277,6 +293,7 @@ def assess_input(text: str) -> ThreatAssessment:
         severity=severity if reasons else "none",
         redacted_text=redacted.text,
         sensitive=sorted(set(redacted.redacted) | set(sensitive_categories(text or ""))),
+        masked=masked_counts(redacted.text),
     )
 
 

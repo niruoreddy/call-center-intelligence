@@ -18,6 +18,7 @@ from ui.components import (
     short_id,
     status_pill,
 )
+from workflow.escalation import SENSITIVE_REASON_PREFIX
 
 BANNER = {
     "processed": ("ok", "✅", "Call processed"),
@@ -177,6 +178,67 @@ def qa(r: dict) -> str:
     )
 
 
+def _held_categories(r: dict) -> list[str]:
+    """The sensitive-data kinds that held this call, read from its review reason."""
+    for part in str(r.get("review_reason") or "").split(";"):
+        part = part.strip()
+        if part.startswith(SENSITIVE_REASON_PREFIX):
+            return [c.strip() for c in part[len(SENSITIVE_REASON_PREFIX) :].split(",") if c.strip()]
+    return []
+
+
+def masking(r: dict) -> str:
+    """What was masked in this call — kinds and counts, never the original values."""
+    masked = r.get("guard_masked") or {}
+    sensitive = list(r.get("guard_sensitive") or [])
+    held = set(_held_categories(r))
+    detected_only = [c for c in sensitive if c not in masked]
+    if r.get("guard_blocked"):
+        body = "<span class='cc-muted'>The call was blocked before it was analysed, so nothing was sent to a model.</span>"
+        return card("What was masked", body, "🔒")
+    if not masked and not detected_only:
+        body = "<span class='cc-muted'>Nothing sensitive was found in this call.</span>"
+        return card("What was masked", body, "🔒")
+
+    def label(name: str) -> str:
+        return name.replace("_", " ")
+
+    chips = [
+        pill(
+            f"{label(name)} ×{count}",
+            "warn" if name in held else "info",
+            "🔒",
+            "masked — this kind holds the call for review"
+            if name in held
+            else "masked — the call carries on",
+        )
+        for name, count in masked.items()
+    ] + [
+        pill(
+            f"{label(name)} (detected, not masked)",
+            "warn" if name in held else "info",
+            "🔎",
+            "found, but it cannot be masked without destroying the call",
+        )
+        for name in detected_only
+    ]
+    if held:
+        ticket = f" Ticket {esc(r['ticket_ref'])}." if r.get("ticket_ref") else ""
+        verdict = f"{pill('Held for review', 'warn', '👁')} because of <b>{esc(', '.join(label(c) for c in sorted(held)))}</b>.{ticket}"
+    else:
+        verdict = (
+            f"{pill('Not held', 'ok', '✅')} none of these kinds is set to hold a call "
+            "(<code>PII_REVIEW_CATEGORIES</code>)."
+        )
+    body = (
+        f"<div style='display:flex;gap:6px;flex-wrap:wrap'>{''.join(chips)}</div>"
+        f"<div style='margin-top:8px'>{verdict}</div>"
+        "<div class='cc-muted' style='margin-top:6px'>Only the placeholder is stored and sent to the model; "
+        "the original value is not kept.</div>"
+    )
+    return card("What was masked", body, "🔒")
+
+
 def guard(r: dict) -> str:
     reasons = r.get("guard_reasons") or []
     body = (
@@ -206,8 +268,10 @@ def guard(r: dict) -> str:
         if r.get("llm_error")
         else ""
     )
-    return card("Security guard", body, "🛡") + card(
-        "LLM provider chain", f"<div>{chain_html}</div>{fail_html}{err}", "🔗"
+    return (
+        card("Security guard", body, "🛡")
+        + masking(r)
+        + card("LLM provider chain", f"<div>{chain_html}</div>{fail_html}{err}", "🔗")
     )
 
 

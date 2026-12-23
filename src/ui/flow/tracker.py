@@ -45,7 +45,11 @@ def node_result(node: str, update: dict, state: dict) -> str:
     if node == "transcribe":
         if g("status") == "no_speech":
             return "no speech"
-        return f"{g('duration_seconds', 0) or 0:.0f}s · {g('language', '?')} · {len(g('segments', []) or [])} segs"
+        segs = len(g("segments", []) or [])
+        masked = sum((g("guard_masked") or {}).values())
+        if masked:
+            return f"{g('duration_seconds', 0) or 0:.0f}s · {segs} segs · {masked} masked"
+        return f"{g('duration_seconds', 0) or 0:.0f}s · {g('language', '?')} · {segs} segs"
     if node == "intent":
         return f"{str(g('intent', '—')).replace('_', ' ')[:15]} · {g('intent_confidence', 0) or 0:.2f}"
     if node == "sentiment":

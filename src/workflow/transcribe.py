@@ -88,6 +88,7 @@ def _transcribed_result(
         "guard_severity": guard.severity,
         "guard_blocked": blocked,
         "guard_sensitive": list(guard.sensitive),
+        "guard_masked": dict(guard.masked),
         "classification_label": classification.label,
         "redacted_text": transcript,
         "status": "blocked" if blocked else "transcribed",

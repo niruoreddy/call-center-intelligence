@@ -37,6 +37,7 @@ Rules of thumb: a **tab** file only lays things out, a **handler** file only rea
 |---|---|
 | A call was blocked and you think it should not be | `src/security/guard.py` (rules), then `workflow/intake.py` |
 | PII shows up somewhere it should not | `workflow/redaction.py`, `security/guard.py` (`PII_PATTERNS` — one line per rule), `services/llm.py` (re-redacts before the provider call) |
+| "What was masked" panel is empty or wrong | `security/guard.py` (`masked_counts` counts the placeholders in the masked text), `workflow/transcribe.py` (`guard_masked` / `guard_sensitive` in the state update), `ui/render.py` (`masking`) |
 | A value is masked in the transcript but still readable in a segment row, the cache or a prompt | `workflow/redaction.py` (`redact_in_context` — each turn is masked with the turns before it); segments go through it in `redact_segments` |
 | A value was not masked / something ordinary was masked | `security/guard.py` `PII_PATTERNS`; try it: `python -c "import sys; sys.path.insert(0,'src'); from security.guard import redact_pii; print(redact_pii('your text').text)"`; add a case to `tests/unit/test_guard_wide_rules.py` |
 | A call was (not) held for sensitive data | `security/guard.py` (`sensitive_categories`, `SENSITIVE_TOPICS`), `utils/config.py` (`PII_REVIEW_CATEGORIES`), `workflow/escalation.py` (`held_categories`) |
