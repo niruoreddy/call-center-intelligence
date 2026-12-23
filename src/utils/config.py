@@ -18,6 +18,18 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 PROJECT_ROOT = Path(os.environ.get("CCIS_ROOT", PACKAGE_ROOT)).resolve()
 
 
+DEFAULT_PII_REVIEW = ["credit_card", "ssn", "bank_account", "password", "medical", "medical_id"]
+
+
+def _review_categories(value: str | None) -> list[str]:
+    """PII_REVIEW_CATEGORIES: unset -> the defaults; a comma list -> exactly those; "none" -> never hold."""
+    if value is None or not value.strip():
+        return list(DEFAULT_PII_REVIEW)
+    if value.strip().lower() in {"none", "off", "false", "0"}:
+        return []
+    return [p.strip().lower() for p in value.split(",") if p.strip()]
+
+
 def _split_csv(value: str | None, default: list[str] | None = None) -> list[str]:
     if not value:
         return list(default) if default else []
@@ -47,6 +59,8 @@ class Settings:
     llm_backoff_base: float = 1.0
     demo_audio_path: str = ""
     captcha_enabled: bool = True
+    # Sensitive-data categories that hold a call for supervisor review (see security.guard)
+    pii_review_categories: list[str] = field(default_factory=lambda: list(DEFAULT_PII_REVIEW))
     project_root: Path = PROJECT_ROOT
     data_dir: Path = field(init=False)
     db_path: Path = field(init=False)
@@ -118,4 +132,5 @@ def load_settings() -> Settings:
         llm_backoff_base=float(os.environ.get("LLM_BACKOFF_BASE", "1.0")),
         demo_audio_path=os.environ.get("DEMO_AUDIO_PATH", ""),
         captcha_enabled=os.environ.get("CAPTCHA_ENABLED", "true").lower() in {"1", "true", "yes", "on"},
+        pii_review_categories=_review_categories(os.environ.get("PII_REVIEW_CATEGORIES")),
     )

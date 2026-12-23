@@ -169,4 +169,15 @@ svg.cc-flow { width:100%; height:auto; display:block; } svg.cc-flow text { font-
 .cc-trace details { border:1px solid var(--cc-border); border-radius:12px; margin:8px 0; background: var(--cc-surface); box-shadow: var(--cc-shadow); }
 .cc-trace summary { padding:10px 14px; cursor:pointer; display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
 .cc-trace pre { margin:0; padding:12px 14px; overflow:auto; max-height:340px; font-size:12px; line-height:1.5; border-top:1px solid var(--cc-border); background: var(--cc-muted-bg); border-radius:0 0 12px 12px; white-space: pre-wrap; word-break: break-word; }
+
+/* ---- supervisor tickets ---- */
+.cc-ticket { border-left:5px solid var(--cc-border); }
+.cc-ticket.critical, .cc-ticket.high { border-left-color: var(--cc-bad); }
+.cc-ticket.medium { border-left-color: var(--cc-warn); }
+.cc-ticket.low { border-left-color: var(--cc-info); }
+.cc-brief { font-size:15px; line-height:1.5; margin:10px 0 8px; }
+.cc-trace-pre { margin:6px 0 0; padding:12px 14px; max-height:260px; overflow:auto; font-size:12px; line-height:1.5; background: var(--cc-muted-bg); border:1px solid var(--cc-border); border-radius:10px; word-break: break-word; }
+.cc-tl { list-style:none; margin:6px 0 0; padding:0; }
+.cc-tl li { display:flex; gap:10px; padding:8px 0; border-bottom:1px dashed var(--cc-border); }
+.cc-tl li:last-child { border-bottom:0; }
 """

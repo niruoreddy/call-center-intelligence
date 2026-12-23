@@ -81,8 +81,11 @@ def captcha_passed(session_token) -> bool:
 def result_views(result: dict) -> tuple:
     """(banner, kpis, overview, transcript, qa, guard) HTML for a finished call."""
     status = result.get("status", "pending")
+    held = [f"Ticket {result['ticket_ref']}"] if result.get("ticket_ref") else []
+    if status == "pending_review" and result.get("review_reason"):
+        held.append(str(result["review_reason"]))
     return (
-        render.banner(status, result.get("call_id", "")),
+        render.banner(status, result.get("call_id", ""), esc(" · ".join(held))),
         render.kpis(result),
         render.overview(result),
         render.transcript(result),

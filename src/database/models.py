@@ -116,3 +116,40 @@ class Segment(Base):
     text = mapped_column(Text, default="")
     speaker = mapped_column(String(16), default="")
     call = relationship("Call", back_populates="segments")
+
+
+class Ticket(Base):
+    """A supervisor ticket: one per call held for review (see services/tickets.py)."""
+
+    __tablename__ = "tickets"
+
+    id = mapped_column(Integer, primary_key=True, autoincrement=True)  # shown as T-0007
+    call_id = mapped_column(String(36), nullable=False, unique=True, index=True)
+    status = mapped_column(
+        String(16), default="open", nullable=False, index=True
+    )  # open | in_progress | resolved
+    priority = mapped_column(String(16), default="medium", nullable=False)  # critical | high | medium | low
+    categories = mapped_column(JSON, default=list, nullable=False)  # sensitive-data kinds that were seen
+    reasons = mapped_column(JSON, default=list, nullable=False)  # why the call was held
+    brief = mapped_column(Text, default="", nullable=False)  # the short summary a supervisor reads first
+    assignee = mapped_column(String(64), default="", nullable=False)
+    resolution = mapped_column(String(32), default="", nullable=False)  # approved | override
+    resolution_note = mapped_column(Text, default="", nullable=False)
+    created_at = mapped_column(DateTime, default=_utcnow, nullable=False)
+    updated_at = mapped_column(DateTime, default=_utcnow, nullable=False)
+    resolved_at = mapped_column(DateTime, nullable=True)
+    events = relationship("TicketEvent", back_populates="ticket", cascade="all, delete-orphan")
+
+
+class TicketEvent(Base):
+    """One line of a ticket's history: opened, assigned, note, resolved."""
+
+    __tablename__ = "ticket_events"
+
+    id = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ticket_id = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    ts = mapped_column(DateTime, default=_utcnow, nullable=False)
+    actor = mapped_column(String(64), default="system", nullable=False)
+    kind = mapped_column(String(16), nullable=False)
+    text = mapped_column(Text, default="", nullable=False)
+    ticket = relationship("Ticket", back_populates="events")

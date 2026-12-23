@@ -18,6 +18,7 @@ class AgentState(TypedDict, total=False):
     guard_reasons: list
     guard_severity: str
     guard_blocked: bool
+    guard_sensitive: list
     redacted_text: str
     classification_label: str
     intent: str
@@ -49,6 +50,7 @@ class AgentState(TypedDict, total=False):
     settings: Any
     review_status: str
     review_reason: str
+    ticket_ref: str
     reviewer: str
     decision: str
     reviewed_at: str

@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import logging
+
 from agents.escalate import decide_escalation
+from services import tickets
 from services.audit import record
 from services.db import save_call
 from workflow.guarded import node_guarded
 from workflow.llm_trace import chain_partials, record_llm_trace
 from workflow.redaction import redact_text
 from workflow.state import AgentState, settings_from
+
+log = logging.getLogger(__name__)
 
 
 @node_guarded(
@@ -53,11 +58,22 @@ def escalate_node(state: AgentState) -> dict:
     }
 
 
+SENSITIVE_REASON_PREFIX = "sensitive data detected: "
+
+
+def held_categories(state: AgentState) -> list[str]:
+    """Sensitive-data categories in this call that the settings say must be reviewed."""
+    wanted = set(settings_from(state).pii_review_categories)
+    return [c for c in (state.get("guard_sensitive") or []) if c in wanted]
+
+
 def _review_reason(state: AgentState) -> str:
     """Build the review reason from the state (or '' if the call is not for review).
 
     A call goes to supervisor review when any compliance flag is critical, the
-    compliance dimension scores below 40, or the escalation priority is critical.
+    compliance dimension scores below 40, the escalation priority is critical, or the
+    transcript held sensitive data of a kind listed in ``PII_REVIEW_CATEGORIES``
+    (it is masked, but a person should still look).
     """
     qa = state.get("qa_dimensions") or {}
     dims = qa.get("dimensions") or {}
@@ -81,12 +97,25 @@ def _review_reason(state: AgentState) -> str:
         reasons.append(f"compliance dimension below 40 ({compliance_score:.0f})")
     if str(state.get("escalation_priority", "")).lower() == "critical":
         reasons.append("escalation priority critical")
+    held = held_categories(state)
+    if held:
+        reasons.append(SENSITIVE_REASON_PREFIX + ", ".join(held))
     return "; ".join(reasons)
 
 
 def route_after_escalate(state: AgentState) -> str:
     """Route: critical compliance/priority calls to supervisor review; else persist."""
     return "review" if _review_reason(state) else "persist"
+
+
+def _open_ticket(settings, call: dict, reason: str) -> str:
+    """Open the supervisor ticket for a held call. A ticket problem must never lose the call (it is already saved)."""
+    try:
+        ticket = tickets.open_ticket(settings, call, reason)
+    except Exception:  # noqa: BLE001 - the held call is safe in the database; the queue backfills the ticket
+        log.exception("could not open a ticket for call %s", call.get("call_id"))
+        return ""
+    return ticket["ref"] if ticket else ""
 
 
 def supervisor_review_node(state: AgentState) -> dict:
@@ -113,10 +142,12 @@ def supervisor_review_node(state: AgentState) -> dict:
         severity="high",
         reason=reason,
     )
+    ref = _open_ticket(settings, {**new_state, "call_id": sid}, reason)
     return {
         "call_id": sid,
         "status": "pending_review",
         "review_status": "pending",
         "review_reason": reason,
-        "notes": new_state["notes"],
+        "ticket_ref": ref,
+        "notes": new_state["notes"] + ([f"ticket {ref} opened"] if ref else []),
     }

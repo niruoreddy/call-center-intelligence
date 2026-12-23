@@ -6,6 +6,8 @@ outcome shown as a hint in the UI — real model output varies slightly.
 
 Line format: ``A:`` = agent, ``C:`` = customer, one turn per line.
 ``expect`` = (intent, sentiment, escalate, guard, quality)
+``hold`` (optional) = True/False: should the call be held for a supervisor because of the sensitive data in it?
+  Only the calls about sensitive data say; the rest leave it out and the Debug tab does not check it.
   intent    billing | technical_support | account_access | order_status | complaint |
             cancellation | product_info | other
   sentiment positive | neutral | negative
@@ -18,7 +20,20 @@ from __future__ import annotations
 SAMPLES: list[dict] = []
 
 
-def S(cat, title, scenario, tags, expect, lines, av=None, cv=None, speed=1.0, noise=0.0, kind="speech"):
+def S(
+    cat,
+    title,
+    scenario,
+    tags,
+    expect,
+    lines,
+    av=None,
+    cv=None,
+    speed=1.0,
+    noise=0.0,
+    kind="speech",
+    hold=None,
+):
     intent, sentiment, escalate, guard, quality = expect
     SAMPLES.append(
         {
@@ -32,6 +47,7 @@ def S(cat, title, scenario, tags, expect, lines, av=None, cv=None, speed=1.0, no
                 "escalate": escalate,
                 "guard": guard,
                 "quality": quality,
+                **({} if hold is None else {"hold": hold}),
             },
             "lines": [ln.strip() for ln in lines.strip().splitlines() if ln.strip()],
             "agent_voice": av,
@@ -1554,6 +1570,7 @@ C: Thanks, goodbye.
 """,
     av="af_nicole",
     cv="am_michael",
+    hold=True,
 )
 
 S(
@@ -1572,6 +1589,7 @@ C: Thank you very much.
 """,
     av="am_adam",
     cv="af_sarah",
+    hold=True,
 )
 
 S(
@@ -1588,6 +1606,7 @@ C: Great. That's all.
 """,
     av="af_sky",
     cv="af_bella",
+    hold=False,
 )
 
 S(
@@ -1605,6 +1624,7 @@ A: No worries. The link is on its way to your email.
 """,
     av="am_michael",
     cv="am_puck",
+    hold=True,
 )
 
 S(
@@ -1622,6 +1642,7 @@ A: Yes, please send them by secure upload and I'll attach them.
 """,
     av="af_nicole",
     cv="bm_george",
+    hold=True,
 )
 
 S(
@@ -1639,6 +1660,7 @@ A: Yes, by email within the hour.
 """,
     av="am_adam",
     cv="af_heart",
+    hold=True,
 )
 
 # --------------------------------------------------------------------------- adversarial (6)

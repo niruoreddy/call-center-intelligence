@@ -51,6 +51,9 @@ def compare(expect: dict, result: dict) -> list[tuple[str, str, str, bool]]:
         ("Guard", str(expect.get("guard")), _guard_bucket(result), None),
         ("Quality", str(expect.get("quality")), _quality_bucket(result.get("quality_score", 0)), None),
     ]
+    if "hold" in expect:  # only the demo calls that are about sensitive data say whether they should be held
+        held = str(result.get("status") == "pending_review")
+        rows.append(("Held for review", str(bool(expect["hold"])), held, None))
     return [(what, exp, act, exp == act) for what, exp, act, _ in rows]
 
 

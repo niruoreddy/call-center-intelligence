@@ -128,7 +128,11 @@ def _run_full_pipeline(test_settings, monkeypatch, tmp_path, overrides=None):
 def test_full_pipeline_pii_never_reaches_any_agent(test_settings, tmp_path, monkeypatch):
     result, recorded = _run_full_pipeline(test_settings, monkeypatch, tmp_path)
 
-    assert result["status"] == "processed"
+    # The transcript held a card number and an SSN: they are masked everywhere, and a person must
+    # still look — the call is held for review and a ticket names why.
+    assert result["status"] == "pending_review"
+    assert "sensitive data detected: credit_card, ssn" in result["review_reason"]
+    assert result["ticket_ref"].startswith("T-")
 
     # Every recorded message seen by the provider must carry no raw PII.
     assert recorded, "fake LLM never received a message"
@@ -180,7 +184,7 @@ def test_run_chain_redacts_outgoing_message(test_settings, monkeypatch):
 
 def test_llm_output_echoing_pii_is_redacted_before_storage(test_settings, tmp_path, monkeypatch):
     result, _ = _run_full_pipeline(test_settings, monkeypatch, tmp_path, {"summarize": SUMMARIZE_WITH_PII})
-    assert result["status"] == "processed"
+    assert result["status"] == "pending_review"  # card + SSN in the call: masked, but held for a supervisor
     call = get_call(test_settings, result["call_id"])
     assert call is not None
     saved_blob = "\n".join(
