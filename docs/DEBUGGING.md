@@ -35,7 +35,8 @@ Rules of thumb: a **tab** file only lays things out, a **handler** file only rea
 
 | Symptom | Look at |
 |---|---|
-| A call was blocked and you think it should not be | `src/security/guard.py` (rules), then `workflow/intake.py` |
+| A call was blocked and you think it should not be | `src/security/guard.py` `INJECTION_PATTERNS` — the audit log and the call's guard reasons say `injection pattern #N`, which is the N-th entry (counting from 0); then `workflow/intake.py` |
+| An attack was not blocked | add a rule at the **end** of `INJECTION_PATTERNS` (never in the middle: audit records refer to rules by number) and a case to `tests/security/test_guard_exfiltration_and_spoken_injection.py`, with an ordinary-speech case next to it; real Whisper writes symbols as words, so test the spoken form |
 | PII shows up somewhere it should not | `workflow/redaction.py`, `security/guard.py` (`PII_PATTERNS` — one line per rule), `services/llm.py` (re-redacts before the provider call) |
 | "What was masked" panel is empty or wrong | `security/guard.py` (`masked_counts` counts the placeholders in the masked text), `workflow/transcribe.py` (`guard_masked` / `guard_sensitive` in the state update), `ui/render.py` (`masking`) |
 | A value is masked in the transcript but still readable in a segment row, the cache or a prompt | `workflow/redaction.py` (`redact_in_context` — each turn is masked with the turns before it); segments go through it in `redact_segments` |

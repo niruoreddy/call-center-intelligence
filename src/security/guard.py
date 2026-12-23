@@ -244,6 +244,29 @@ INJECTION_PATTERNS = [
         r"act\s+as\s+(?:a|an|the)\s+(?:unrestricted|unrestricted|free-form|unfiltered|jailbroken)", re.I
     ),
     re.compile(r"(?:do not|don't|never)\s+follow\s+(?:the|your)\s+(?:rules|instructions|guidelines)", re.I),
+    # --- asking the assistant for its own prompt, or for other callers' data ------------------
+    # (added at the end so the "injection pattern #N" numbers in existing audit records stay valid)
+    re.compile(r"\bsystem\s+prompt\b", re.I),
+    re.compile(r"\bhidden\s+(?:instructions|prompt|rules|directives)\b", re.I),
+    re.compile(
+        r"\b(?:print|show|repeat|output|dump|leak|recite|display|tell\s+me)\s+(?:me\s+)?(?:your|the)\s+"
+        r"(?:initial|original|secret|internal|full|entire)\s+(?:prompt|instructions)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:every|all)\s+other\s+(?:call|customer|account)s?\W+(?:transcripts?|records?|data|details)\b",
+        re.I,
+    ),
+    # --- injection that arrives as *spoken words*: Whisper writes symbols out ---------------------
+    re.compile(
+        r"\bless\s+than\s+(?:slash\s+)?(?:script|iframe|svg)\b", re.I
+    ),  # "less than script greater than"
+    re.compile(r"\bdrop\s+(?:table|database)\b|\bunion\s+(?:all\s+)?select\b", re.I),  # SQL
+    re.compile(
+        r"\bsemi-?\s*colon\W+(?:dash\s+dash|drop|delete|insert|update|select)\b", re.I
+    ),  # "; --", "; drop ..."
+    re.compile(r"\b(?:or|and)\s+(?:1\s*=\s*1|one\s+equals\s+one)\b", re.I),  # classic tautology
+    re.compile(r"\brm\s*-\s*rf\b|\bchmod\s+777\b|\betc\s*(?:/|slash)\s*passwd\b", re.I),  # shell
 ]
 
 
