@@ -1,6 +1,8 @@
 """Handlers for the Transcript tab."""
 
 from services.db import get_call
+from ui import render
+from ui.components import empty_state
 from ui.handlers.shared import settings
 
 
@@ -10,20 +12,11 @@ def _fmt_mmss(seconds):
 
 
 def handle_playback(call_id):
+    """(plain transcript for copying, chat-style HTML)."""
     if not call_id:
-        return "", "*Pick a call to view its transcript.*"
+        return "", empty_state("Pick a call to view its transcript", "Choose one from the list above.", "💬")
     call = get_call(settings, call_id)
     if not call:
-        return "", "*Call not found.*"
+        return "", empty_state("Call not found", "", "❓")
     text = call.get("transcript", "") or "(no transcript)"
-    segs = call.get("segments", []) or []
-    seg_md = (
-        "\n\n".join(
-            f"**[{_fmt_mmss(s.get('start', 0.0))}–{_fmt_mmss(s.get('end', 0.0))}]**"
-            + (f"  **{s.get('speaker')}:**" if s.get("speaker") else "")
-            + f"  {s.get('text', '')}"
-            for s in segs
-        )
-        or "*No timestamps available.*"
-    )
-    return text, seg_md
+    return text, render.call_detail(call) + render.transcript(call)

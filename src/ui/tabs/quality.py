@@ -1,29 +1,40 @@
-"""Quality tab — aggregate stats + per-call dimensions."""
+"""Quality tab — dashboard, call health board, per-call QA breakdown."""
 
 import gradio as gr
 
 from services.db import list_calls
-from ui.handlers.quality import handle_quality_dimensions, handle_stats
-from ui.handlers.shared import settings
+from ui.components import section_title
+from ui.handlers.quality import BOARD_FILTERS, handle_health_board, handle_quality_dimensions, handle_stats
+from ui.handlers.shared import recent_call_choices
 
 
-def build():
-    with gr.Tab("Quality"):
-        gr.Markdown("### Aggregate")
-        stats_md = gr.Markdown("*Loading…*")
-        btn_refresh = gr.Button("🔄 Refresh", variant="secondary")
-        btn_refresh.click(handle_stats, outputs=[stats_md])
-        stats_md.value = handle_stats()
+def _refresh(flt):
+    return handle_stats(), handle_health_board(flt), gr.update(choices=recent_call_choices(50))
 
-        gr.Markdown("### Per-call dimensions (last call)")
-        last_call_dropdown = gr.Dropdown(
-            choices=[(c["id"][:8], c["id"]) for c in list_calls(settings, limit=20)],
-            label="Select a call",
-            interactive=True,
+
+def build() -> None:
+    with gr.Tab("📊 Quality", id="quality") as tab:
+        gr.HTML(
+            section_title(
+                "Quality dashboard", "Averages across every analyzed call, and which calls need you."
+            )
         )
-        quality_dims_md = gr.Markdown(handle_quality_dimensions(""))
-        last_call_dropdown.change(
-            handle_quality_dimensions,
-            inputs=[last_call_dropdown],
-            outputs=[quality_dims_md],
+        stats = gr.HTML(handle_stats())
+        with gr.Row():
+            btn_refresh = gr.Button("🔄 Refresh", variant="secondary", size="sm", scale=0, min_width=120)
+        gr.HTML(section_title("Call health board", "Calls grouped by how worried you should be."))
+        flt = gr.Radio(BOARD_FILTERS, value="All", label="Show")
+        board = gr.HTML(handle_health_board("All"))
+        gr.HTML(
+            section_title(
+                "Inspect one call", "Pick a call to see its five weighted QA dimensions and compliance flags."
+            )
         )
+        picker = gr.Dropdown(choices=recent_call_choices(50), value=None, label="Call", interactive=True)
+        dims = gr.HTML(handle_quality_dimensions(""))
+
+        for trigger in (btn_refresh.click, tab.select):
+            trigger(_refresh, inputs=[flt], outputs=[stats, board, picker], show_progress="hidden")
+        flt.change(handle_health_board, inputs=[flt], outputs=[board], show_progress="hidden")
+        picker.change(handle_quality_dimensions, inputs=[picker], outputs=[dims], show_progress="hidden")
+        _ = list_calls  # imported for monkeypatch-friendly module attribute in tests

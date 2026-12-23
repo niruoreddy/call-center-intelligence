@@ -96,13 +96,13 @@ Review queue tab (approve / override / refresh) applies the final decision later
 |---|---|---|
 | F1 | Upload audio → validate format/size/duration (≤25 MB, ≤600 s) | `src/utils/audio.py` |
 | F2 | Redact PII before any LLM call; never send raw values to a provider | `src/security/guard.py` |
-| F3 | Block high-severity adversarial input before any LLM call | `src/workflow.py`, `src/security/guard.py` |
+| F3 | Block high-severity adversarial input before any LLM call | `src/workflow/intake.py`, `src/security/guard.py` |
 | F4 | Transcribe offline (faster-whisper: beam 1, word timestamps, VAD filter, CUDA auto-detect with CPU int8 fallback) | `src/agents/transcription.py` |
 | F5 | Intent classification with sub-category + confidence | `src/agents/intent.py` |
 | F6 | Sentiment scoring (positive/neutral/negative + score) | `src/agents/sentiment.py` |
 | F7 | Quality scoring — 5 dimensions, weighted, 0–100 | `src/agents/quality.py`, `src/agents/dimensions.py` |
 | F8 | Summary + resolution | `src/agents/summarize.py` |
-| F9 | Escalation decision + supervisor-review route (critical flag / compliance < 40 / critical priority) with priority + queue + deterministic safety net | `src/agents/escalate.py`, `src/workflow.py` |
+| F9 | Escalation decision + supervisor-review route (critical flag / compliance < 40 / critical priority) with priority + queue + deterministic safety net | `src/agents/escalate.py`, `src/workflow/escalation.py` |
 | F10 | Persist + report — SQLite row, per-call + batch PDF, JSON export | `src/services/db.py`, `src/services/reports.py` |
 
 **Non-functional requirements**
@@ -140,7 +140,7 @@ flowchart LR
 
     subgraph APP["Call Center Intelligence System"]
         direction TB
-        UI["Gradio UI — CAPTCHA + 7 tabs<br/>src/ui/app.py (40 lines)"] --> WF["LangGraph pipeline<br/>src/workflow.py"]
+        UI["Gradio UI — CAPTCHA + 7 tabs<br/>src/ui/app.py (40 lines)"] --> WF["LangGraph pipeline<br/>src/workflow/"]
         WF --> SEC["Security gate<br/>src/security/guard.py"]
         WF --> TR["faster-whisper<br/>src/agents/transcription.py"]
         WF --> AGENTS["Triage agents<br/>intent → sentiment → quality → summarize → escalate"]

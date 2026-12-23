@@ -2,28 +2,30 @@
 
 from services.audit import record
 from services.db import get_call, pending_review_calls, update_review
+from ui.components import empty_state, esc, priority_pill, quality_bar, sentiment_pill, short_id
 from ui.handlers.shared import fmt_time, settings
 
 
 def handle_review_queue():
-    """Markdown listing the calls waiting on a supervisor decision."""
+    """HTML cards for the calls waiting on a supervisor decision."""
     rows = pending_review_calls(settings, limit=50)
     if not rows:
-        return "*No calls pending review.*"
-    out = []
+        return empty_state(
+            "No calls pending review", "Escalated calls that need a human decision appear here.", "✅"
+        )
+    cards = []
     for c in rows:
-        detail = " | ".join(
-            [
-                f"pri={c.get('escalation_priority', 'low').upper()}",
-                f"q={c.get('quality_score', 0):.0f}",
-                f"sent={c.get('sentiment_score', 0):+.2f}",
-                f"created={fmt_time(c.get('created_at'))}",
-            ]
+        prio = (c.get("escalation_priority") or "low").lower()
+        cards.append(
+            "<div class='cc-card'>"
+            f"<div style='display:flex;gap:8px;flex-wrap:wrap;align-items:center'>{short_id(c['id'])} "
+            f"{priority_pill(prio, True)} {sentiment_pill(c.get('sentiment_score', 0))} "
+            f"<div style='min-width:140px'>{quality_bar(c.get('quality_score', 0))}</div>"
+            f"<span class='cc-muted' style='margin-left:auto'>{esc(fmt_time(c.get('created_at')))}</span></div>"
+            f"<div style='margin-top:8px'><b>Why it is here:</b> {esc(c.get('review_reason') or '—')}</div>"
+            "</div>"
         )
-        out.append(
-            f"**{c['id'][:8]}**  [{c.get('escalation_priority', 'low').upper()}]  {detail}\n> {c.get('review_reason', '—')}"
-        )
-    return "\n\n".join(out)
+    return f"<div class='cc-muted' style='margin-bottom:8px'>{len(rows)} waiting</div>" + "".join(cards)
 
 
 def _apply_decision(call_id, decision, reviewer):

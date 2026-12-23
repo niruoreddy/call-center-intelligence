@@ -11,7 +11,7 @@ the repo URL (off-camera)**.
 - The 3 problems it solves: regulation/accountability, agent coaching, triage.
 
 ### 1:30–4:00 — Architecture walk-through
-- Show `src/workflow.py` graph.
+- Show the `src/workflow/` package and its graph (`graph.py`).
 - Show the intake gate (validate + guard) and transcript-time guard.
 - Show the multi-LLM chain with fallback (Groq → Gemini → OpenAI).
 - Show SQLite persistence + report generation.

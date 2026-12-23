@@ -20,7 +20,9 @@ Production-grade AI-powered call center QA triage pipeline. Upload a call record
 - **🛡️ Security & privacy** — deterministic, rules-based PII redaction and injection/adversarial scanner with a test corpus.
 - **📊 SQLite persistence** — calls + segments stored in a local SQLite DB.
 - **📄 PDF reports** — per-call report + portfolio batch report (reportlab, offline).
-- **🌐 Gradio UI** — CAPTCHA gate, Analyze / Transcription / Quality / Transcript / History / Review queue / Reports tabs.
+- **🌐 Gradio UI** — modern light/dark interface with a left sidebar, an image-CAPTCHA gate, and two modes: **Operator** for everyday use and **Debug** to see the whole pipeline step by step (see below).
+- **🧭 Live architecture flowchart** *(Debug mode)* — every stage lights up as the pipeline runs (running → done / fell back to a default / blocked), with timings and each stage's result. Operator mode shows the same progress as a compact row of stage chips.
+- **🧪 100-call demo library** — a ready-made set of spoken calls (billing, support, cancellations, complaints, PII, prompt-injection, compliance failures, voicemail, silence…) you can load into the app with one click.
 - **✋ Human-in-the-loop** — CAPTCHA gate + a supervisor review queue: critical-flag, sub-40-compliance and critical-priority calls are held as `pending_review` until a supervisor approves or overrides them.
 
 ## Architecture
@@ -37,7 +39,7 @@ flowchart LR
 
     subgraph APP["Call Center Intelligence System"]
         direction LR
-        UI["Gradio UI<br/>CAPTCHA gate + 7 tabs"] --> WF["LangGraph workflow<br/>src/workflow.py"]
+        UI["Gradio UI<br/>CAPTCHA gate + 7 tabs"] --> WF["LangGraph workflow<br/>src/workflow/"]
         WF --> SEC["Security gate<br/>PII redaction + injection scan"]
         WF --> AGENTS["Triage agents<br/>intent, sentiment, quality,<br/>summary, escalation"]
         AGENTS --> CHAIN["LLM chain<br/>src/services/llm.py"]
@@ -235,17 +237,45 @@ sequenceDiagram
     R-->>U: PDF
 ```
 
-### The seven tabs
+### Two modes
+
+Switch with the **Mode** control at the top of the left sidebar (your choice is remembered in the browser).
+
+| | 🧑‍💼 Operator (default) | 🛠️ Debug |
+|---|---|---|
+| For | running calls, reviewing escalations, trying the features | seeing exactly what the pipeline does |
+| Analyze | a row of stage chips (✓ done, ! fell back to a default, ✕ blocked) | the full flowchart with timings and an event log |
+| Per-call result | Overview · Transcript · Quality · Guard · Export | the same, plus **Steps** (what every stage returned), **Expected** (a sample call's typical outcome vs. what just happened) and **State** (the raw state) |
+| Extra tabs | – | **Architecture** (the whole pipeline + stage table + LLM chain) and **Transcription** (speech-to-text on its own) |
+
+Secrets never appear in Debug views: the settings object (which holds the API keys) is dropped and anything key-like is masked.
+
+### The tabs
 
 | Tab | What it shows |
 |---|---|
-| Analyze | Upload a recording and see intent, sentiment, quality, summary and escalation |
-| Transcription | The transcript with its timed segments |
-| Quality | The aggregate stats and the per-call dimension breakdown |
+| Analyze | Verify the CAPTCHA, record or upload a call (or load a sample from the sidebar), watch it run (stage chips in Operator mode, the live flowchart in Debug), then read the result as KPI tiles, summary, chat-style transcript, QA breakdown and guard/LLM details |
+| Library | Browse the 100 sample calls (filter by category / guard / text), preview one with its script, send it to Analyze, or batch-analyze N random samples to fill the dashboards |
+| Architecture *(Debug)* | The whole pipeline as a flowchart, a stage-by-stage table, the LLM fallback chain and the privacy rules |
+| Quality | KPI tiles, a call-health bar, and every call sorted into Needs attention / Watch / Healthy with the reason; plus a per-call QA breakdown |
+| History | Every call as a colour-coded table (sentiment, quality bar, escalation, guard) with filters |
 | Transcript | Play back and read a past call |
-| History | Recent calls and overall statistics |
 | Review queue | Pending-review calls: approve, override, or just refresh; the decision is recorded on the call |
 | Reports | Single-call and batch PDF reports + provider chain info |
+| Transcription *(Debug)* | Speech-to-text on its own, without the analysis |
+
+The **left sidebar** is always there: pick a sample, preview it, load it into Analyze, and see live stats.
+
+### The demo library
+
+`samples/` holds 100 synthetic calls (`audio/sNNN.mp3` + `manifest.json`, about 17 MB). Each entry records what the call is, what to look for, and the typical outcome (intent, sentiment, escalation, guard result, quality). All names, numbers and card details are made up.
+
+```bash
+python scripts/generate_samples.py              # (re)generate the audio — needs `pip install kokoro soundfile` and ffmpeg; dev-only
+SAMPLES_DIR=/path/to/other/folder python src/ui/app.py   # use a different library
+```
+
+The Docker image includes `samples/`, so the library works out of the box.
 
 ## Tech stack
 
@@ -258,10 +288,12 @@ cd call-center-intelligence
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt   # app + test tools (use requirements.txt for the app only)
 cp .env.example .env   # then fill in the provider key(s) you want
-pytest                 # 217 tests
+pytest                 # the full suite (offline)
 python src/ui/app.py   # launch the Gradio app on http://0.0.0.0:7860
 ```
 
+> **Microphone:** Chrome only allows recording on `https://` or `http://localhost`. Open **http://localhost:7860** (not the machine's IP address). If the page cannot get a microphone it shows a warning in the corner, and uploading a file still works. On a Mac also check *System Settings → Privacy & Security → Microphone → Google Chrome*.
+>
 > The app **requires at least one LLM provider API key** for the triage chain.
 > Everything else (audio validation, guardrails, reports, persistence) works offline.
 
@@ -292,15 +324,31 @@ src/
   utils/        # config + audio/transcription
   security/     # guard (PII redaction + injection scanner) + classifier
   agents/       # transcription, intent, sentiment, quality, summarize, escalate (+ Pydantic models)
-  services/     # llm chain, db (SQLite), reports (PDF), captcha
-  workflow.py   # LangGraph graph + pipeline entry point
-  ui/           # Gradio app
+  services/     # llm chain, db (SQLite), reports (PDF), captcha (image), samples (demo library loader)
+  workflow/     # the LangGraph pipeline, one module per stage:
+                #   intake · transcribe · analysis · escalation · finish   (the nodes)
+                #   graph (wiring) · runner (run_pipeline, run_pipeline_stream) · guarded (fail-soft nodes)
+                #   state · redaction · llm_trace   (shared helpers)
+  ui/
+    app.py        # entry point: logging + launch
+    shell.py      # builds the page: sidebar, header, tabs, cross-tab wiring
+    tabs/         # one file per tab — layout only
+    handlers/     # one file per tab — callbacks (no layout)
+    flow/         # progress views: layout.py (data), tracker.py (state), render.py (flowchart, Debug),
+                  #   progress.py (stage chips, Operator), trace.py (step trace, Debug)
+    modes.py      # Operator / Debug: what each mode shows
+    scoring.py    # colour/health thresholds (pure logic)
+    components.py # small HTML pieces: pills, KPI tiles, tables, cards
+    render.py     # result views for one call
+    style.py      # theme + CSS
+samples/        # 100 demo calls (audio + manifest.json)
+scripts/        # dev-only: generate_samples.py and its scenarios
 tests/
-  unit/         # 185+ unit tests (mocked LLM/Whisper)
+  unit/         # unit tests (mocked LLM/Whisper)
   integration/  # end-to-end workflow tests (mocked providers)
   security/     # adversarial corpus & classifier edge cases
 data/           # local DB + outputs (gitignored)
-docs/           # architecture, video script, report skeleton, evidence checklist
+docs/           # architecture, debugging guide (docs/DEBUGGING.md), video script, report, evidence checklist
 ```
 
 ## Configuration (.env)
