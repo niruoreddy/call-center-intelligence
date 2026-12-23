@@ -279,7 +279,7 @@ The Docker image includes `samples/`, so the library works out of the box.
 
 ## Tech stack
 
-Python 3.12 · LangGraph · LangChain (multi-provider) · faster-whisper · Pydantic · SQLite (SQLAlchemy) · Gradio · reportlab · mutagen · pytest + ruff + pre-commit
+Python 3.12 · LangGraph · LangChain (multi-provider) · faster-whisper · Pydantic · SQLite (SQLAlchemy) · Gradio · Pillow (CAPTCHA image) · reportlab · mutagen · pytest + ruff + pre-commit
 
 ## Quickstart
 
@@ -316,6 +316,19 @@ docker compose up -d --build
 - **Plain Docker:** `docker build -t call-center-intelligence . && docker run -p 7860:7860 --env-file .env -v ccis-data:/app/data call-center-intelligence`
 
 The image installs only the runtime dependencies (`requirements.txt`). Test tools are in `requirements-dev.txt`.
+
+### On a Mac
+
+1. Install **Docker Desktop for Mac** (`brew install --cask docker`) and **open it once**. Accept the terms and wait until the whale icon in the menu bar stops animating. Until then `docker compose` is not found, and you get errors such as `unknown shorthand flag: 'd' in -d`.
+2. Open a **new Terminal window** (an old one does not see the new tools) and check `docker compose version`.
+3. Then follow the steps above: `cp .env.example .env`, add a provider key, `docker compose up -d --build`, and open **http://localhost:7860**. Use `localhost`, not an IP address, or Chrome blocks the microphone.
+4. **Apple Silicon (M1/M2/M3 Air or Pro):** transcription runs on the CPU. Set `WHISPER_MODEL=base` (or `small` for better accuracy, slower) in `.env` to keep it quick. The first transcription downloads the model once.
+5. **Port 7860 busy?** `APP_PORT=7870 docker compose up -d`, then open that port.
+6. **Update later:** `git pull && docker compose up -d --build`. Your calls and the Whisper model stay, because they live in Docker volumes.
+
+### Privacy: Gradio telemetry
+
+Gradio contacts `api.gradio.app` on startup (a version check and an anonymous usage ping). The ping describes the app's structure (which component types it uses) and version details, and Gradio also reports the text of its own errors. Call audio and transcripts are not part of those payloads, but if this machine handles real customer data, turn it off. To do so, add `GRADIO_ANALYTICS_ENABLED=False` to `.env` (Docker reads `.env` automatically) or export it before `python src/ui/app.py`.
 
 ## Project layout
 
@@ -363,6 +376,8 @@ docs/           # architecture, debugging guide (docs/DEBUGGING.md), video scrip
 | `OPENAI_MODEL` / `GEMINI_MODEL` / `GROQ_MODEL` | Model names | (see .env.example) |
 | `WHISPER_MODEL` | faster-whisper model | `base` |
 | `CAPTCHA_ENABLED` | Toggle the CAPTCHA gate | `true` |
+| `LOG_LEVEL` | App log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`). `DEBUG` shows each stage's activity; HTTP client libraries stay quiet at every level so request URLs (which can carry API keys) are never logged | `INFO` |
+| `GRADIO_ANALYTICS_ENABLED` | Set to `False` to stop Gradio's anonymous usage ping and version check (it contacts `api.gradio.app` on startup). Not in `.env.example`; add it to `.env` if you want it off | Gradio default (on) |
 
 ## Run the tests
 
