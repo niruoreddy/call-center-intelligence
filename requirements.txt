@@ -13,6 +13,9 @@ langchain-openai>=0.2
 langchain-google-genai>=2.0
 langchain-groq>=0.2
 faster-whisper>=1.0
+# PyAV 19 removed the `metadata_errors` argument that faster-whisper passes to av.open(), so every
+# transcription fails with a TypeError. Keep PyAV below 19 until faster-whisper supports it.
+av>=11,<19
 gradio>=5.0
 pillow>=10.1
 # Dev / quality tooling
