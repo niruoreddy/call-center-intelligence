@@ -203,3 +203,23 @@ def test_render_expected_cases(monkeypatch):
     differs = debug_checks.render_expected("/x/s001.mp3", {**GOOD, "intent": "other"})
     assert "4 of 5 match" in differs and "differs" in differs
     assert debug_checks.sample_for(None) is None and debug_checks.sample_for("") is None
+
+
+def test_expected_vs_actual_checks_the_hold_only_when_the_sample_declares_it():
+    from ui.handlers.debug_checks import compare
+
+    base = {
+        "intent": "billing",
+        "sentiment": "neutral",
+        "escalate": False,
+        "guard": "none",
+        "quality": "good",
+    }
+    result = {"intent": "billing", "sentiment_score": 0.0, "quality_score": 90, "status": "processed"}
+    assert not any(row[0] == "Held for review" for row in compare(base, result))
+
+    row = next(r for r in compare({**base, "hold": True}, result) if r[0] == "Held for review")
+    assert row == ("Held for review", "True", "False", False)
+    held = {**result, "status": "pending_review"}
+    assert next(r for r in compare({**base, "hold": True}, held) if r[0] == "Held for review")[3] is True
+    assert next(r for r in compare({**base, "hold": False}, result) if r[0] == "Held for review")[3] is True

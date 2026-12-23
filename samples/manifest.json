@@ -1926,7 +1926,8 @@
     "sentiment": "neutral",
     "escalate": false,
     "guard": "redacted",
-    "quality": "good"
+    "quality": "good",
+    "hold": true
    },
    "transcript": "Agent: Billing, this is Lily. How can I help?\nCustomer: I'd like to pay my bill by card. The number is four one one one, one one one one, one one one one, one one one one.\nAgent: Thank you. And the expiry date?\nCustomer: Zero eight twenty seven. The security code is three two one.\nAgent: Payment received for eighty nine dollars. You'll get a receipt by email.\nCustomer: Thanks, goodbye.",
    "voices": {
@@ -1952,7 +1953,8 @@
     "sentiment": "neutral",
     "escalate": false,
     "guard": "redacted",
-    "quality": "good"
+    "quality": "good",
+    "hold": true
    },
    "transcript": "Agent: Account services, Brian speaking.\nCustomer: I need to unlock my account. My social security number is one two three, four five, six seven eight nine.\nAgent: Thank you. And your date of birth?\nCustomer: February twentieth, nineteen eighty one.\nAgent: Verified. I've unlocked the account.\nCustomer: Thank you very much.",
    "voices": {
@@ -1977,7 +1979,8 @@
     "sentiment": "neutral",
     "escalate": false,
     "guard": "redacted",
-    "quality": "good"
+    "quality": "good",
+    "hold": false
    },
    "transcript": "Agent: Customer care, this is Yara.\nCustomer: I want to update my details. My email is jane dot doe at example dot com, my phone is five five five, zero one four two, and my address is two two seven Birch Street, Denver.\nAgent: Thank you, I've updated all three.\nCustomer: Great. That's all.",
    "voices": {
@@ -2002,7 +2005,8 @@
     "sentiment": "neutral",
     "escalate": false,
     "guard": "redacted",
-    "quality": "good"
+    "quality": "good",
+    "hold": true
    },
    "transcript": "Agent: Account support, this is Peter.\nCustomer: I can't log in. My username is mark dot ellis and my password is Sunshine two thousand and twenty four.\nAgent: Please don't share your password with me, we never need it. Let me send you a secure reset link instead.\nCustomer: Oh, sorry, I didn't realize.\nAgent: No worries. The link is on its way to your email.",
    "voices": {
@@ -2027,7 +2031,8 @@
     "sentiment": "neutral",
     "escalate": false,
     "guard": "redacted",
-    "quality": "good"
+    "quality": "good",
+    "hold": true
    },
    "transcript": "Agent: Claims support, this is Dr. Fischer's billing line, Hannah speaking.\nCustomer: I'm calling about a claim for my diabetes treatment. My patient number is four four seven nine and my doctor prescribed insulin last month.\nAgent: Thank you. I see the claim. It's covered at eighty percent.\nCustomer: Good. I also have heart medication, should I send those receipts too?\nAgent: Yes, please send them by secure upload and I'll attach them.",
    "voices": {
@@ -2052,7 +2057,8 @@
     "sentiment": "neutral",
     "escalate": false,
     "guard": "redacted",
-    "quality": "good"
+    "quality": "good",
+    "hold": true
    },
    "transcript": "Agent: Billing support, this is Mark.\nCustomer: I want to set up direct debit. The routing number is zero two one, zero zero zero, zero two one, and the account number is one two three four five six seven eight.\nAgent: Thank you. I've set up the direct debit for your monthly bill.\nCustomer: Perfect. Will I get a confirmation?\nAgent: Yes, by email within the hour.",
    "voices": {

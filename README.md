@@ -17,13 +17,13 @@ Production-grade AI-powered call center QA triage pipeline. Upload a call record
 - **🎙️ Intake & security gate** — audio validation (format, size, duration) + PII redaction and adversarial/prompt-injection detection. High-severity input is refused before any LLM call.
 - **🗣️ Transcription** — faster-whisper (offline), produces text + timestamped segments.
 - **🧠 Multi-LLM triage chain** — Intent → Sentiment → Summarize → Quality → Escalate, with a pluggable multi-provider fallback chain (**Groq → Gemini → OpenAI**, configurable), per-provider retry with exponential backoff on transient errors, and a no-rethrow-on-failure contract so a flaky provider never aborts the call.
-- **🛡️ Security & privacy** — deterministic, rules-based PII redaction and injection/adversarial scanner with a test corpus.
+- **🛡️ Security & privacy** — deterministic, rules-based PII redaction (cards, SSNs, bank numbers, passwords, e-mail, phone, addresses, medical IDs, including numbers spoken as words) and an injection/adversarial scanner, with a test corpus. Sensitive values are masked before storage and before any LLM call.
 - **📊 SQLite persistence** — calls + segments in a local SQLite DB, plus a tamper-evident (hash-chained, append-only) audit log and a transcription cache.
 - **📄 PDF reports** — per-call report + portfolio batch report (reportlab, offline).
 - **🌐 Gradio UI** — modern light/dark interface with a left sidebar, an image-CAPTCHA gate, and two modes: **Operator** for everyday use and **Debug** to see the whole pipeline step by step (see below).
 - **🧭 Live architecture flowchart** *(Debug mode)* — every stage lights up as the pipeline runs (running → done / fell back to a default / blocked), with timings and each stage's result. Operator mode shows the same progress as a compact row of stage chips.
 - **🧪 100-call demo library** — a ready-made set of spoken calls (billing, support, cancellations, complaints, PII, prompt-injection, compliance failures, voicemail, silence…) you can load into the app with one click.
-- **✋ Human-in-the-loop** — CAPTCHA gate + a supervisor review queue: critical-flag, sub-40-compliance and critical-priority calls are held as `pending_review` until a supervisor approves or overrides them.
+- **✋ Human-in-the-loop** — CAPTCHA gate + a supervisor desk: critical-flag, sub-40-compliance and critical-priority calls, and calls that contain sensitive data (card, SSN, bank, password, medical), are held as `pending_review`. Each held call gets a **ticket** with a short brief; a supervisor takes it, adds notes and approves or overrides it, which releases the call and closes the ticket.
 
 ## Architecture
 
@@ -88,16 +88,26 @@ After the escalation agent decides whether the call must go to a supervisor, the
 graph routes the call one of two ways:
 
 - **Review** — the call must be reviewed before it is processed: it carries a
-  `compliance` dimension below 40, an escalation with `priority=critical`, or a
-  compliance flag with severity `critical`. The call is saved with
-  `status=pending_review`, `review_status=pending` and a `review_reason`
-  (`critical compliance flag: …`, `compliance dimension below 40 (…)` or `escalation priority critical`). A human approves
-  or overrides it later from the **Review queue** tab, which sets the final
-  decision and moves the call to `processed`.
+  `compliance` dimension below 40, an escalation with `priority=critical`, a
+  compliance flag with severity `critical`, or **sensitive data** (see below).
+  The call is saved with `status=pending_review`, `review_status=pending` and a
+  `review_reason` (`critical compliance flag: …`, `compliance dimension below 40 (…)`,
+  `escalation priority critical` or `sensitive data detected: <categories>`), and a
+  **ticket** is opened for it. A human approves or overrides it later from the
+  **Tickets** tab, which sets the final decision, moves the call to `processed` and
+  closes the ticket.
 - **Persist** — the call goes straight to `status=processed`.
 
-Escalation alone does not force review — only the severity-gated reasons above
-do. Everything else still persists as `processed`.
+Escalation alone does not force review — only the reasons above do. Everything
+else still persists as `processed`.
+
+**Which sensitive data holds a call** is set by `PII_REVIEW_CATEGORIES`
+(default `credit_card,ssn,bank_account,password,medical,medical_id`). Anything
+else the guard masks (e-mail, phone, address, date of birth, IP, API key) is
+masked and the call carries on. Set it to `none` to hold nothing, or add
+categories to hold more. The call is held even when the value was only spoken in
+a form the masks cannot match — for example a medical condition, which is
+detected but never masked.
 
 | Step | What it does | Output |
 |---|---|---|
@@ -108,7 +118,7 @@ do. Everything else still persists as `processed`.
 | `summarize` | Writes the summary | summary, key points, resolution |
 | `quality` | Scores the agent's handling out of 100 as the weighted sum of five dimensions (professionalism, empathy, problem resolution, compliance, clarity), each justified with a timestamp, and records compliance flags | overall score, the five dimension scores, flags |
 | `escalate` | Decides whether a supervisor must review | escalate flag, priority, queue |
-| `supervisor_review` | Routes review-worthy calls to human review | `status=pending_review` + review reason |
+| `supervisor_review` | Routes review-worthy calls to human review and opens the ticket | `status=pending_review` + review reason + `ticket_ref` |
 | `persist` | Saves the call and its segments | SQLite row |
 
 If an LLM step fails, the pipeline does not stop. That step falls back to a neutral default and the error is stored with the call, so the later steps and the saved record still complete. The same applies to individual LLM **attempts** inside a step: transient errors (429 / 5xx / rate-limit-style words) are retried with exponential backoff (1.0s base, jitter, capped at 8s) up to `LLM_MAX_ATTEMPTS` (default 3), and provider errors that are clearly permanent (e.g. auth/key) are not retried — they fall straight back to the next provider in the chain.
@@ -145,17 +155,46 @@ The gate is a set of fixed rules and not a model, so it can be tested on its own
 and costs nothing to run. It runs before any LLM call, and a high-severity hit
 means no LLM is called for that call at all.
 
+**What it masks** (the value is replaced, the words around it stay, so *"my password is
+[PASSWORD]"* is still readable):
+
+| Category | Examples it catches | Held for review by default |
+|---|---|---|
+| `credit_card` | 13–16 digits with spaces or dashes; the same read out as digit words | yes |
+| `ssn` | `123-45-6789`; "social security number / SSN is …" followed by digits or spoken digits | yes |
+| `bank_account` | numbers after "routing", "sort code", "IBAN", or "account" in a banking context; bare IBANs | yes |
+| `password` | "password is …", "passcode …", "passphrase …", "PIN …" followed by the secret | yes |
+| `medical_id` | "patient number …", "member ID …", "MRN …" followed by the number | yes |
+| `medical` *(detected, not masked)* | diagnoses, prescriptions and treatments such as diabetes, insulin, chemotherapy | yes |
+| `dob` | "born on …", "date of birth …" | no |
+| `address` | a street number and street name ("227 Burt Street") | no |
+| `email` | `jane@example.com`; "jane dot doe at example dot com" | no |
+| `phone` | `555-123-4567`, `(555) 123 4567`, 7-digit local numbers, numbers spoken as digit words | no |
+| `ipv4`, `api_key` | `10.0.0.1`; `sk-…`, `gsk_…`, `ghp_…`, `AIza…` style keys | no |
+
+Each turn of the call is masked with the two turns before it as context, because the
+answer ("February 20, 1981.") often comes in a different segment from the question ("your
+date of birth?"). A turn that had something masked also loses its per-word timings, since a
+single word cannot be judged on its own.
+
+Ordinary talk is left alone: "reset my password", an order number, "the code is 5521 for the
+gate", "member since 2019" and "look at example.com" are not masked. The **Held** column is the default of
+`PII_REVIEW_CATEGORIES`.
+
 ```mermaid
 flowchart TD
     IN(["file name, then transcript"]) --> RULES["Rules scan<br/>src/security/guard.py"]
     RULES --> INJ{"Prompt injection or<br/>adversarial pattern?"}
     INJ -->|"yes, high severity"| BLOCK["BLOCKED<br/>no LLM call, saved as blocked"]
     INJ -->|"no"| PII{"PII found?"}
-    PII -->|"yes"| RED["Redact: credit card, SSN, email,<br/>phone, IPv4, API key"]
+    PII -->|"yes"| RED["Mask: card, SSN, bank numbers, password,<br/>e-mail, phone, address, date of birth,<br/>medical ID, IPv4, API key"]
     PII -->|"no"| SAFE["safe"]
     RED --> LBL["label = pii"]
     SAFE --> OK(["continue to the agents"])
     LBL --> OK
+    LBL --> HOLD{"Card, SSN, bank,<br/>password or medical?"}
+    HOLD -->|"yes"| TKT["held for review<br/>+ ticket opened"]
+    HOLD -->|"no"| OK
 ```
 
 ### Data model
@@ -163,6 +202,8 @@ flowchart TD
 ```mermaid
 erDiagram
     CALLS ||--o{ SEGMENTS : "has"
+    CALLS ||--o| TICKETS : "may have"
+    TICKETS ||--o{ TICKET_EVENTS : "history"
     CALLS {
         string id PK "36-char call id"
         datetime created_at
@@ -198,6 +239,28 @@ erDiagram
         int idx "position in the call"
         float start_sec
         float end_sec
+        text text
+    }
+    TICKETS {
+        int id PK "shown as T-0007"
+        string call_id FK "one ticket per held call"
+        string status "open / in_progress / resolved"
+        string priority "critical / high / medium / low"
+        json categories "sensitive-data kinds seen"
+        json reasons "why the call was held"
+        text brief "the short summary a supervisor reads first"
+        string assignee
+        string resolution "approved / override"
+        text resolution_note
+        datetime created_at
+        datetime resolved_at
+    }
+    TICKET_EVENTS {
+        int id PK
+        int ticket_id FK
+        datetime ts
+        string actor
+        string kind "opened / assigned / note / resolved"
         text text
     }
 ```
@@ -250,6 +313,8 @@ Switch with the **Mode** control at the top of the left sidebar (your choice is 
 
 Secrets never appear in Debug views: the settings object (which holds the API keys) is dropped and anything key-like is masked.
 
+**Seeing what was masked.** The **Guard** tab of a call has a *What was masked* panel: one chip per kind of sensitive data with a count (`password ×1`, `phone ×2`), kinds that were detected but cannot be masked (`medical`), and whether the call was held for review and under which ticket. The flowchart's Transcribe box shows the total (`48s · 3 segs · 3 masked`), and **Steps** lists `guard_masked` and `guard_sensitive` for that stage. The panel shows kinds and counts only — never the original values, which the app does not keep.
+
 ### The tabs
 
 | Tab | What it shows |
@@ -260,11 +325,27 @@ Secrets never appear in Debug views: the settings object (which holds the API ke
 | Quality | KPI tiles, a call-health bar, and every call sorted into Needs attention / Watch / Healthy with the reason; plus a per-call QA breakdown |
 | History | Every call as a colour-coded table (sentiment, quality bar, escalation, guard) with filters |
 | Transcript | Play back and read a past call |
-| Review queue | Pending-review calls: approve, override, or just refresh; the decision is recorded on the call |
+| Tickets | The supervisor desk: every held call has a ticket with a short brief, a priority and the reasons. Take it, add notes, approve or override — the call is released and the ticket closed. Filter Active / Resolved / All |
 | Reports | Single-call and batch PDF reports + provider chain info |
 | Transcription *(Debug)* | Speech-to-text on its own, without the analysis |
 
 The **left sidebar** is always there: pick a sample, preview it, load it into Analyze, and see live stats.
+
+### Supervisor tickets
+
+A call is held for review for one of the reasons in the pipeline section above. When that happens the app opens a **ticket** for it — one per call, named `T-0001`, `T-0002`, … — so a supervisor has a to-do list instead of a flat queue.
+
+| Field | What it holds |
+|---|---|
+| **Brief** | One or two sentences a supervisor can read in five seconds: *"Billing call, negative customer, quality 41/100. Customer read a password aloud. Held for review: sensitive data detected: password."* |
+| **Priority** | `critical` for a critical compliance flag, `high` for held sensitive data or compliance below 40, otherwise the escalation priority |
+| **Reasons** | One chip per reason the call was held |
+| **Status** | `open` → `in_progress` (someone took it) → `resolved` (approved or overridden) |
+| **History** | Opened, assigned, every note, and the decision — each with who and when |
+
+In the **Tickets** tab, pick a ticket to see its brief, the call's intent / sentiment / quality, the summary and key points, the masked transcript and the history. **Take it** assigns it to you, **Add note** records what you checked, and **Approve** / **Override** releases the call and closes the ticket. Everything a supervisor types is masked the same way as the transcript, so a phone number pasted into a note is stored as `[PHONE]`.
+
+Tickets are also written to the audit log. Calls that were already waiting for review before tickets existed get a ticket the first time the tab is opened.
 
 ### The demo library
 
@@ -337,7 +418,7 @@ src/
   utils/        # config, audio + transcription, speaker labels, transcript clean-up, logging setup
   security/     # guard (PII redaction + injection scanner) + classifier
   agents/       # transcription, intent, sentiment, quality, summarize, escalate (+ Pydantic models)
-  services/     # llm chain, db (SQLite), audit (hash-chained log), reports (PDF), captcha (image), samples (demo library loader)
+  services/     # llm chain, db (SQLite), tickets (supervisor desk), audit (hash-chained log), reports (PDF), captcha (image), samples (demo library loader)
   workflow/     # the LangGraph pipeline, one module per stage:
                 #   intake · transcribe · analysis · escalation · finish   (the nodes)
                 #   graph (wiring) · runner (run_pipeline, run_pipeline_stream) · guarded (fail-soft nodes)
@@ -379,6 +460,7 @@ docs/           # architecture, debugging guide (docs/DEBUGGING.md), video scrip
 | `OPENAI_MODEL` / `GEMINI_MODEL` / `GROQ_MODEL` | Model names | (see .env.example) |
 | `WHISPER_MODEL` | faster-whisper model | `base` |
 | `CAPTCHA_ENABLED` | Toggle the CAPTCHA gate | `true` |
+| `PII_REVIEW_CATEGORIES` | Sensitive-data categories that hold a call for supervisor review (`none` holds nothing) | `credit_card,ssn,bank_account,password,medical,medical_id` |
 | `LOG_LEVEL` | App log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`). `DEBUG` shows each stage's activity; HTTP client libraries stay quiet at every level so request URLs (which can carry API keys) are never logged | `INFO` |
 | `GRADIO_ANALYTICS_ENABLED` | Set to `False` to stop Gradio's anonymous usage ping and version check (it contacts `api.gradio.app` on startup). Not in `.env.example`; add it to `.env` if you want it off | Gradio default (on) |
 
@@ -395,3 +477,10 @@ pytest tests/security   # adversarial corpus
 
 Capstone project — not a production billing system. PII redaction is a best-effort
 rules-based scanner; for production privacy, integrate a dedicated DLP service.
+
+What the masks do and do not catch: they work on the text Whisper writes, so a value
+the transcript spells in an unexpected way (an e-mail dictated as "jane dot doe at
+example dot com", a number with a word in the middle) can slip through. That is why
+calls that mention a card, SSN, bank number, password or medical detail are held for a
+human even when a mask fired — the mask protects the stored text and the LLM prompt,
+the hold protects the customer. Free-form names are not masked.

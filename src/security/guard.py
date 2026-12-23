@@ -13,15 +13,143 @@ from dataclasses import dataclass, field
 # ---------------------------------------------------------------------------
 # PII redaction
 # ---------------------------------------------------------------------------
-# Each rule is a tuple of (name, compiled regex).
+# Each rule is (name, regex) or (name, regex, check).
+#   * A regex with a named group "v" masks only that group, so the context survives
+#     ("my password is [PASSWORD]"); otherwise the whole match is masked.
+#   * ``check(text, match)`` may veto a match (used where context decides what a number is).
+# Order matters: the specific, context-based rules run before the generic digit patterns.
+# Callers receive typed placeholders such as [CREDIT_CARD] (the name, upper-cased).
+
+_DIGITS_WORDS = r"(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)"
+_BANK_CONTEXT = re.compile(
+    r"routing|bank|direct debit|checking|savings|\baba\b|sort code|iban|wire|deposit", re.I
+)
+# Capitalised words that follow "password" in ordinary speech and are not a credential.
+_NOT_A_SECRET = (
+    r"(?!\[|Reset|Recovery|Manager|Policy|Change|Update|Security|Protected|Please|Requirements?|Rules?)"
+)
+
+
+def _bank_context(text: str, m: re.Match) -> bool:
+    """An 'account number' is only a bank account when banking words appear just before it."""
+    return bool(_BANK_CONTEXT.search(text[max(0, m.start() - 140) : m.start()]))
+
+
 PII_PATTERNS = [
-    ("credit_card", re.compile(r"\b(?:\d[ -]?){13,16}\b")),
+    # --- context rules: the words around a value say what it is --------------------------
+    (
+        "password",
+        re.compile(
+            r"\b(?i:password|passcode|passphrase|pin(?:\s+(?:code|number))?)\b[\s:=]*(?:(?i:is|was)\b)?[\s:=]*"
+            + _NOT_A_SECRET
+            + r"(?P<v>[^\s.,;!?]*[\d@#$%&*_!][^\s.,;!?]*|[A-Z][\w-]{3,}(?:\s+\d[\w-]*)?)"
+        ),
+    ),
+    (
+        "ssn",
+        re.compile(
+            r"(?i:\bsocial\s+security(?:\s+number)?|\bssn\b|\bsocial\b)[^\d\n]{0,30}?"
+            rf"(?P<v>\d(?:[\s.-]?\d){{6,9}}|(?i:(?:{_DIGITS_WORDS}\b[\s,.-]*){{7,10}}))"
+        ),
+    ),
+    (
+        "bank_account",
+        re.compile(
+            r"(?i:\brouting(?:\s+number)?|\baba\b|\bsort\s+code)[^\d\n]{0,20}?(?P<v>\d(?:[\s.-]?\d){5,})"
+        ),
+    ),
+    (
+        "bank_account",
+        re.compile(r"(?i:\baccount(?:\s+number)?|\bacct\b)[^\d\n]{0,20}?(?P<v>\d(?:[\s.-]?\d){5,})"),
+        _bank_context,
+    ),
+    (
+        "bank_account",
+        re.compile(
+            r"(?i:\biban\b)[^A-Za-z0-9]{0,12}(?P<v>[A-Za-z]{2}\d{2}(?:[ -]?[A-Za-z0-9]{4}){2,7}(?:[ -]?[A-Za-z0-9]{1,3})?)"
+        ),
+    ),
+    (
+        "bank_account",
+        re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b"),
+        lambda s, m: sum(c.isdigit() for c in m.group(0)) >= 9,
+    ),
+    ("medical_id", re.compile(r"\b(?i:mrn)\b[\s:#=]*(?:(?i:is|was)\b)?[\s:#=]*(?P<v>(?=[\w-]*\d)[\w-]{4,})")),
+    (
+        "medical_id",
+        re.compile(
+            r"\b(?i:patient|member|medical\s+record|mrn)(?:\s+(?i:id|number|no\.?|#))\b[\s:#=]*(?:(?i:is|was)\b)?[\s:#=]*"
+            r"(?P<v>[A-Z0-9][\w-]*\d[\w-]*)"
+        ),
+    ),
+    (
+        "dob",
+        re.compile(
+            r"\b(?i:date\s+of\s+birth|d\.?o\.?b\.?|birth\s*date|birthday|born(?:\s+on)?)\b[\s:.,-]{0,3}"
+            r"(?:(?i:is|was|on)\b)?[\s:.,-]{0,3}(?:the\s+)?"
+            r"(?P<v>\d{1,2}[/-]\d{1,2}[/-]\d{2,4}"
+            r"|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?[A-Z][a-z]+(?:,?\s+\d{4})?"
+            r"|[A-Z][a-z]+\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?)"
+        ),
+    ),
+    (
+        "address",
+        re.compile(
+            r"\b\d{1,5}\s+(?:[A-Z][a-z]+\s+){1,3}(?i:street|st|avenue|ave|road|rd|boulevard|blvd|lane|ln|drive|dr"
+            r"|court|ct|way|place|pl|terrace|circle)\b\.?(?:,?\s+(?:Apt|Apartment|Unit|Suite|#)\s*\w+)?"
+        ),
+    ),
+    # --- numbers spoken as words ("four one one one ...") ---------------------------------
+    ("credit_card", re.compile(rf"(?i:\b(?:{_DIGITS_WORDS}\b[\s,.-]*){{13,}})")),
+    # --- generic patterns ---------------------------------------------------------------
+    ("credit_card", re.compile(r"\b\d(?:[ -]?\d){12,15}\b")),
     ("ssn", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
     ("email", re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")),
-    ("phone", re.compile(r"\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b")),
+    # spoken or dotted address: "jane dot doe at example dot com", "Jane.do at example.com"
+    (
+        "email",
+        re.compile(
+            r"\b[\w+-]+(?:(?:\.|\s+dot\s+)[\w+-]+)+\s+(?:at|@)\s+[\w-]+(?:(?:\.|\s+dot\s+)[\w-]+)+\b", re.I
+        ),
+    ),
+    ("phone", re.compile(r"(?<!\w)(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b")),
+    ("phone", re.compile(r"\b\d{3}[-.\s]\d{4}\b")),  # local number without an area code
     ("ipv4", re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")),
-    ("api_key", re.compile(r"\b(?:sk|pk|api|key|token)[-_][A-Za-z0-9._~-]{8,}", re.IGNORECASE)),
+    (
+        "api_key",
+        re.compile(r"\b(?:sk|pk|api|key|token|gsk|ghp|xox[bp])[-_][A-Za-z0-9._~-]{8,}", re.IGNORECASE),
+    ),
+    ("api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{30,}")),
+    ("spoken_number", re.compile(rf"(?i:\b(?:{_DIGITS_WORDS}\b[\s,.-]*){{7,}})")),
 ]
+
+# Topics that cannot be masked without destroying the call, so they are only *detected*
+# (and, by default, hold the call for a supervisor). Keep the list specific: a call about
+# "water treatment" must not trip it.
+SENSITIVE_TOPICS = {
+    "medical": re.compile(
+        r"\b(?i:diagnos\w*|prescri(?:be|bed|ption|ptions)|medications?|insulin|diabet\w+|cancer|chemo\w*|surgery|surgical"
+        r"|hospitali[sz]\w*|pregnan\w+|hiv|mental\s+health|depress(?:ion|ed)|anxiety|antidepressants?|therapist"
+        r"|medical\s+(?:condition|history|records?)|blood\s+pressure|asthma|epilep\w+)\b"
+    ),
+}
+
+_PLACEHOLDER = re.compile(r"\[([A-Z_]+)\]")
+_KNOWN_PLACEHOLDERS = {name.upper(): name for name, *_ in PII_PATTERNS}
+
+
+def masked_counts(text: str) -> dict[str, int]:
+    """How many of each kind were masked, read from the placeholders in already-masked text.
+
+    ``{"credit_card": 1, "ssn": 1}``. Counting placeholders (not the original values) means this
+    works the same on a fresh transcript and on a cached one, and can never expose a raw value.
+    """
+    counts: dict[str, int] = {}
+    for tag in _PLACEHOLDER.findall(text or ""):
+        name = _KNOWN_PLACEHOLDERS.get(tag)
+        if name:
+            counts[name] = counts.get(name, 0) + 1
+    return dict(sorted(counts.items()))
 
 
 @dataclass
@@ -37,17 +165,39 @@ def redact_pii(text: str) -> RedactionResult:
         return RedactionResult(text="", redacted=[], count=0)
     result = RedactionResult(text=text, redacted=[], count=0)
     redacted_names = set()
-    for name, pattern in PII_PATTERNS:
+    for rule in PII_PATTERNS:
+        name, pattern = rule[0], rule[1]
+        check = rule[2] if len(rule) > 2 else None
 
-        def _sub(m, name=name):
+        def _sub(m, name=name, check=check):
+            if check is not None and not check(m.string, m):
+                return m.group(0)
             redacted_names.add(name)
             result.count += 1
-            return f"[{name.upper()}]"
+            mask = f"[{name.upper()}]"
+            if "v" in m.re.groupindex and m.group("v") is not None:
+                start, end = m.span("v")
+                whole, offset = m.group(0), m.start()
+                return whole[: start - offset] + mask + whole[end - offset :]
+            return mask
 
         result.text = pattern.sub(_sub, result.text)
         if name in redacted_names and name not in result.redacted:
             result.redacted.append(name)
     return result
+
+
+def sensitive_categories(text: str) -> list[str]:
+    """Categories of sensitive data present in ``text``.
+
+    Works on raw *and* already-redacted text: a placeholder such as [PASSWORD] counts, and so does
+    a sensitive topic (e.g. medical) that is detected but cannot be masked.
+    """
+    if not text:
+        return []
+    found = {_KNOWN_PLACEHOLDERS[p] for p in _PLACEHOLDER.findall(text) if p in _KNOWN_PLACEHOLDERS}
+    found.update(topic for topic, pattern in SENSITIVE_TOPICS.items() if pattern.search(text))
+    return sorted(found)
 
 
 # ---------------------------------------------------------------------------
@@ -103,6 +253,8 @@ class ThreatAssessment:
     reasons: list[str] = field(default_factory=list)
     severity: str = "none"  # none | low | high
     redacted_text: str = ""
+    sensitive: list[str] = field(default_factory=list)  # sensitive-data categories seen (masked or detected)
+    masked: dict[str, int] = field(default_factory=dict)  # how many of each kind were masked
 
     def to_dict(self):
         return {
@@ -110,6 +262,8 @@ class ThreatAssessment:
             "reasons": list(self.reasons),
             "severity": self.severity,
             "redacted_text": self.redacted_text,
+            "sensitive": list(self.sensitive),
+            "masked": dict(self.masked),
         }
 
 
@@ -138,6 +292,8 @@ def assess_input(text: str) -> ThreatAssessment:
         reasons=reasons,
         severity=severity if reasons else "none",
         redacted_text=redacted.text,
+        sensitive=sorted(set(redacted.redacted) | set(sensitive_categories(text or ""))),
+        masked=masked_counts(redacted.text),
     )
 
 

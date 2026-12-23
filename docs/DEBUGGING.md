@@ -9,7 +9,7 @@ src/workflow/        one call, start to finish — one file per pipeline stage
   intake.py            validate audio, security guard, stop blocked calls
   transcribe.py        Whisper, transcription cache, cleaning, speaker labels, no-speech
   analysis.py          intent, sentiment, summary, quality score
-  escalation.py        escalate or not, supervisor-review hold
+  escalation.py        escalate or not, supervisor-review hold (incl. sensitive-data hold), opens the ticket
   finish.py            save the call (or record a failed / no-speech one)
   graph.py             which node runs after which (the arrows)
   runner.py            run_pipeline (all at once), run_pipeline_stream (node by node, for the UI)
@@ -18,8 +18,8 @@ src/workflow/        one call, start to finish — one file per pipeline stage
   redaction.py         PII redaction helpers
   llm_trace.py         LLM-chain result -> state fields / audit records
 src/agents/          the individual LLM agents and the code-scored quality check
-src/security/        PII redaction, prompt-injection / abuse scanner, classifier
-src/services/        llm.py (provider chain + retry), db.py, audit.py, reports.py, captcha.py, samples.py
+src/security/        PII rules + redaction, sensitive-data categories, prompt-injection / abuse scanner, classifier
+src/services/        llm.py (provider chain + retry), db.py, tickets.py (supervisor tickets), audit.py, reports.py, captcha.py, samples.py
 src/ui/
   app.py               entry point (logging + launch)         shell.py   builds the page
   tabs/<tab>.py        layout of one tab                      handlers/<tab>.py   callbacks of one tab
@@ -36,7 +36,13 @@ Rules of thumb: a **tab** file only lays things out, a **handler** file only rea
 | Symptom | Look at |
 |---|---|
 | A call was blocked and you think it should not be | `src/security/guard.py` (rules), then `workflow/intake.py` |
-| PII shows up somewhere it should not | `workflow/redaction.py`, `security/guard.py`, `services/llm.py` (re-redacts before the provider call) |
+| PII shows up somewhere it should not | `workflow/redaction.py`, `security/guard.py` (`PII_PATTERNS` — one line per rule), `services/llm.py` (re-redacts before the provider call) |
+| "What was masked" panel is empty or wrong | `security/guard.py` (`masked_counts` counts the placeholders in the masked text), `workflow/transcribe.py` (`guard_masked` / `guard_sensitive` in the state update), `ui/render.py` (`masking`) |
+| A value is masked in the transcript but still readable in a segment row, the cache or a prompt | `workflow/redaction.py` (`redact_in_context` — each turn is masked with the turns before it); segments go through it in `redact_segments` |
+| A value was not masked / something ordinary was masked | `security/guard.py` `PII_PATTERNS`; try it: `python -c "import sys; sys.path.insert(0,'src'); from security.guard import redact_pii; print(redact_pii('your text').text)"`; add a case to `tests/unit/test_guard_wide_rules.py` |
+| A call was (not) held for sensitive data | `security/guard.py` (`sensitive_categories`, `SENSITIVE_TOPICS`), `utils/config.py` (`PII_REVIEW_CATEGORIES`), `workflow/escalation.py` (`held_categories`) |
+| A held call has no ticket / the ticket looks wrong | `services/tickets.py` (`open_ticket`, `build_brief`, `priority_for`); calls held before tickets existed get one in `ensure_tickets` when the tab opens |
+| Approve / Override did not close the ticket | `ui/handlers/review_queue.py` (`_apply_decision` calls `tickets.resolve`) |
 | Transcript empty or wrong | `workflow/transcribe.py`, `agents/transcription.py`, `utils/transcript_clean.py`, `utils/diarize.py` |
 | Same file gives an old result | the transcription cache: `services/db.py` (`get_cached_transcription`); key includes the model and decode settings |
 | A step shows a neutral default (intent "other", sentiment 0) | an LLM error was caught by `workflow/guarded.py`; the message is in the call's `llm_error` and `notes` |
@@ -44,7 +50,7 @@ Rules of thumb: a **tab** file only lays things out, a **handler** file only rea
 | Quality score looks off | `agents/quality.py` (dimensions are scored by the model, the total is computed in code) |
 | Call escalated / not escalated unexpectedly | `agents/escalate.py` (rules + safety net), then `workflow/escalation.py` (review hold) |
 | Colours / call-health buckets | `ui/scoring.py` — one place for every threshold |
-| A tab looks wrong | `ui/tabs/<tab>.py` (layout) or `ui/handlers/<tab>.py` (what it shows) |
+| A tab looks wrong | `ui/tabs/<tab>.py` (layout) or `ui/handlers/<tab>.py` (what it shows); the Tickets tab is `tabs/review_queue.py` + `handlers/review_queue.py` |
 | Flowchart node stuck / wrong | `ui/flow/tracker.py` (state machine), `ui/flow/layout.py` (nodes + arrows) |
 | Something is missing in a mode | `ui/modes.py` (rules), `ui/shell.py` (wiring), and the tab's `build()` return value |
 | Sample library empty | `services/samples.py`; check `samples/manifest.json` and `SAMPLES_DIR` |
