@@ -16,9 +16,9 @@ Production-grade AI-powered call center QA triage pipeline. Upload a call record
 
 - **🎙️ Intake & security gate** — audio validation (format, size, duration) + PII redaction and adversarial/prompt-injection detection. High-severity input is refused before any LLM call.
 - **🗣️ Transcription** — faster-whisper (offline), produces text + timestamped segments.
-- **🧠 Multi-LLM triage chain** — Intent → Sentiment → Quality → Summarize → Escalate, with a pluggable multi-provider fallback chain (**Groq → Gemini → OpenAI**, configurable), per-provider retry with exponential backoff on transient errors, and a no-rethrow-on-failure contract so a flaky provider never aborts the call.
+- **🧠 Multi-LLM triage chain** — Intent → Sentiment → Summarize → Quality → Escalate, with a pluggable multi-provider fallback chain (**Groq → Gemini → OpenAI**, configurable), per-provider retry with exponential backoff on transient errors, and a no-rethrow-on-failure contract so a flaky provider never aborts the call.
 - **🛡️ Security & privacy** — deterministic, rules-based PII redaction (cards, SSNs, bank numbers, passwords, e-mail, phone, addresses, medical IDs, including numbers spoken as words) and an injection/adversarial scanner, with a test corpus. Sensitive values are masked before storage and before any LLM call.
-- **📊 SQLite persistence** — calls + segments stored in a local SQLite DB.
+- **📊 SQLite persistence** — calls + segments in a local SQLite DB, plus a tamper-evident (hash-chained, append-only) audit log and a transcription cache.
 - **📄 PDF reports** — per-call report + portfolio batch report (reportlab, offline).
 - **🌐 Gradio UI** — modern light/dark interface with a left sidebar, an image-CAPTCHA gate, and two modes: **Operator** for everyday use and **Debug** to see the whole pipeline step by step (see below).
 - **🧭 Live architecture flowchart** *(Debug mode)* — every stage lights up as the pipeline runs (running → done / fell back to a default / blocked), with timings and each stage's result. Operator mode shows the same progress as a compact row of stage chips.
@@ -39,9 +39,9 @@ flowchart LR
 
     subgraph APP["Call Center Intelligence System"]
         direction LR
-        UI["Gradio UI<br/>CAPTCHA gate + 7 tabs"] --> WF["LangGraph workflow<br/>src/workflow/"]
+        UI["Gradio UI<br/>CAPTCHA gate + 7 tabs (9 in Debug mode)"] --> WF["LangGraph workflow<br/>src/workflow/"]
         WF --> SEC["Security gate<br/>PII redaction + injection scan"]
-        WF --> AGENTS["Triage agents<br/>intent, sentiment, quality,<br/>summary, escalation"]
+        WF --> AGENTS["Triage agents<br/>intent, sentiment, summary,<br/>quality, escalation"]
         AGENTS --> CHAIN["LLM chain<br/>src/services/llm.py"]
         WF --> DB[("SQLite<br/>calls + segments")]
         UI --> REP["PDF reports<br/>reportlab"]
@@ -72,9 +72,9 @@ flowchart TD
     TR -->|"no speech detected"| NS["no_speech<br/>persist no-speech call"]
     TR -->|"ok"| INT["intent"]
     INT --> SEN["sentiment"]
-    SEN --> QUA["quality"]
-    QUA --> SUM["summarize"]
-    SUM --> ESC["escalate"]
+    SEN --> SUM["summarize"]
+    SUM --> QUA["quality"]
+    QUA --> ESC["escalate"]
     ESC -->|"review-worthy call"| RV["supervisor_review<br/>status = pending_review"]
     ESC -->|"clean call"| PER["persist<br/>status = processed"]
     RV --> DONE(["END"])
@@ -91,10 +91,11 @@ graph routes the call one of two ways:
   `compliance` dimension below 40, an escalation with `priority=critical`, a
   compliance flag with severity `critical`, or **sensitive data** (see below).
   The call is saved with `status=pending_review`, `review_status=pending` and a
-  `review_reason` (`critical flag`, `compliance < 40`, `critical priority` or
-  `sensitive data detected: <categories>`), and a **ticket** is opened for it. A
-  human approves or overrides it later from the **Tickets** tab, which sets the
-  final decision, moves the call to `processed` and closes the ticket.
+  `review_reason` (`critical compliance flag: …`, `compliance dimension below 40 (…)`,
+  `escalation priority critical` or `sensitive data detected: <categories>`), and a
+  **ticket** is opened for it. A human approves or overrides it later from the
+  **Tickets** tab, which sets the final decision, moves the call to `processed` and
+  closes the ticket.
 - **Persist** — the call goes straight to `status=processed`.
 
 Escalation alone does not force review — only the reasons above do. Everything
@@ -111,11 +112,11 @@ detected but never masked.
 | Step | What it does | Output |
 |---|---|---|
 | `intake` | Checks the file type, size and duration, then runs the security gate on the file name | blocked, or go on |
-| `transcribe` | faster-whisper (beam 5, VAD filter), then the guard runs again on the real transcript | text, timed segments, language |
+| `transcribe` | faster-whisper (beam size 1, VAD filter, word timestamps), then the guard runs again on the real transcript | text, timed segments, language |
 | `intent` | Classifies why the customer called | intent, sub-category, confidence |
 | `sentiment` | Scores the customer's mood | positive, neutral or negative, plus a score |
-| `quality` | Scores the agent's handling out of 100 (greeting, problem, empathy, closure) | score and a list of issues |
 | `summarize` | Writes the summary | summary, key points, resolution |
+| `quality` | Scores the agent's handling out of 100 as the weighted sum of five dimensions (professionalism, empathy, problem resolution, compliance, clarity), each justified with a timestamp, and records compliance flags | overall score, the five dimension scores, flags |
 | `escalate` | Decides whether a supervisor must review | escalate flag, priority, queue |
 | `supervisor_review` | Routes review-worthy calls to human review and opens the ticket | `status=pending_review` + review reason + `ticket_ref` |
 | `persist` | Saves the call and its segments | SQLite row |
@@ -209,7 +210,7 @@ erDiagram
         string audio_filename
         float duration_seconds
         string language
-        string status "processed, blocked, failed or pending_review"
+        string status "processed, blocked, failed, no_speech or pending_review"
         text transcript
         string intent
         string sentiment
@@ -226,8 +227,8 @@ erDiagram
         json chain_used
         json chain_attempts
         string report_path
-        string review_status "pending / approved / overridden / dismissed"
-        string review_reason "critical flag / compliance < 40 / critical priority / sensitive data detected"
+        string review_status "pending / approved / overridden"
+        string review_reason "why the call was held for review"
         string reviewer
         string decision
         datetime reviewed_at
@@ -287,7 +288,7 @@ sequenceDiagram
     WF->>W: transcribe
     W-->>WF: text + timed segments
     WF->>WF: guard the transcript again
-    loop intent, sentiment, quality, summary, escalation
+    loop intent, sentiment, summary, quality, escalation
         WF->>L: prompt
         L-->>WF: JSON result (provider and model recorded)
     end
@@ -348,7 +349,7 @@ Tickets are also written to the audit log. Calls that were already waiting for r
 
 ### The demo library
 
-`samples/` holds 100 synthetic calls (`audio/sNNN.mp3` + `manifest.json`, about 17 MB). Each entry records what the call is, what to look for, and the typical outcome (intent, sentiment, escalation, guard result, quality). All names, numbers and card details are made up.
+`samples/` holds 100 synthetic calls (`audio/sNNN.mp3` + `manifest.json`, about 16 MB). Each entry records what the call is, what to look for, and the typical outcome (intent, sentiment, escalation, guard result, quality). All names, numbers and card details are made up.
 
 ```bash
 python scripts/generate_samples.py              # (re)generate the audio — needs `pip install kokoro soundfile` and ffmpeg; dev-only
@@ -359,7 +360,7 @@ The Docker image includes `samples/`, so the library works out of the box.
 
 ## Tech stack
 
-Python 3.12 · LangGraph · LangChain (multi-provider) · faster-whisper · Pydantic · SQLite (SQLAlchemy) · Gradio · reportlab · mutagen · pytest + ruff + pre-commit
+Python 3.12 · LangGraph · LangChain (multi-provider) · faster-whisper · Pydantic · SQLite (SQLAlchemy) · Gradio · Pillow (CAPTCHA image) · reportlab · mutagen · pytest + ruff + pre-commit
 
 ## Quickstart
 
@@ -397,14 +398,27 @@ docker compose up -d --build
 
 The image installs only the runtime dependencies (`requirements.txt`). Test tools are in `requirements-dev.txt`.
 
+### On a Mac
+
+1. Install **Docker Desktop for Mac** (`brew install --cask docker-desktop`, or download it from docker.com) and **open it once**. Accept the terms and wait until the whale icon in the menu bar stops animating. Until then `docker compose` is not found, and you get errors such as `unknown shorthand flag: 'd' in -d`.
+2. Open a **new Terminal window** (an old one does not see the new tools) and check `docker compose version`.
+3. Then follow the steps above: `cp .env.example .env`, add a provider key, `docker compose up -d --build`, and open **http://localhost:7860**. Use `localhost`, not an IP address, or Chrome blocks the microphone.
+4. **Apple Silicon (M1/M2/M3 Air or Pro):** transcription runs on the CPU. The default `WHISPER_MODEL=base` is a good fit; use `tiny` if it feels slow, or `small` for better accuracy. The first transcription downloads the model once.
+5. **Port 7860 busy?** `APP_PORT=7870 docker compose up -d`, then open that port.
+6. **Update later:** `git pull && docker compose up -d --build`. Your calls and the Whisper model stay, because they live in Docker volumes.
+
+### Privacy: Gradio telemetry
+
+Gradio contacts `api.gradio.app` on startup (a version check and an anonymous usage ping). The ping describes the app's structure (which component types it uses) and version details, and Gradio also reports the text of its own errors. Call audio and transcripts are not part of those payloads, but if this machine handles real customer data, turn it off. To do so, add `GRADIO_ANALYTICS_ENABLED=False` to `.env` (Docker reads `.env` automatically) or export it before `python src/ui/app.py`.
+
 ## Project layout
 
 ```
 src/
-  utils/        # config + audio/transcription
+  utils/        # config, audio + transcription, speaker labels, transcript clean-up, logging setup
   security/     # guard (PII redaction + injection scanner) + classifier
   agents/       # transcription, intent, sentiment, quality, summarize, escalate (+ Pydantic models)
-  services/     # llm chain, db (SQLite), tickets (supervisor desk), reports (PDF), captcha (image), samples (demo library loader)
+  services/     # llm chain, db (SQLite), tickets (supervisor desk), audit (hash-chained log), reports (PDF), captcha (image), samples (demo library loader)
   workflow/     # the LangGraph pipeline, one module per stage:
                 #   intake · transcribe · analysis · escalation · finish   (the nodes)
                 #   graph (wiring) · runner (run_pipeline, run_pipeline_stream) · guarded (fail-soft nodes)
@@ -412,6 +426,9 @@ src/
   ui/
     app.py        # entry point: logging + launch
     shell.py      # builds the page: sidebar, header, tabs, cross-tab wiring
+    sidebar.py    # the left sidebar: mode switch, demo samples, live stats
+    hero.py       # the header banner
+    head.py       # browser-side script: microphone check
     tabs/         # one file per tab — layout only
     handlers/     # one file per tab — callbacks (no layout)
     flow/         # progress views: layout.py (data), tracker.py (state), render.py (flowchart, Debug),
@@ -444,11 +461,13 @@ docs/           # architecture, debugging guide (docs/DEBUGGING.md), video scrip
 | `WHISPER_MODEL` | faster-whisper model | `base` |
 | `CAPTCHA_ENABLED` | Toggle the CAPTCHA gate | `true` |
 | `PII_REVIEW_CATEGORIES` | Sensitive-data categories that hold a call for supervisor review (`none` holds nothing) | `credit_card,ssn,bank_account,password,medical,medical_id` |
+| `LOG_LEVEL` | App log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`). `DEBUG` shows each stage's activity; HTTP client libraries stay quiet at every level so request URLs (which can carry API keys) are never logged | `INFO` |
+| `GRADIO_ANALYTICS_ENABLED` | Set to `False` to stop Gradio's anonymous usage ping and version check (it contacts `api.gradio.app` on startup). Not in `.env.example`; add it to `.env` if you want it off | Gradio default (on) |
 
 ## Run the tests
 
 ```bash
-pytest                  # full suite (217 tests)
+pytest                  # full suite (offline, mocked providers)
 pytest tests/unit       # unit only
 pytest tests/integration  # full pipeline (mocked)
 pytest tests/security   # adversarial corpus
